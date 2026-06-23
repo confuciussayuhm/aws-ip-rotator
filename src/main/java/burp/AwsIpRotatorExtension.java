@@ -55,6 +55,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private JPanel mainPanel;
     private DefaultTableModel gatewaysTableModel;
     private DefaultTableModel mappingsTableModel;
+    private JButton refreshButton;
+    private JButton deleteButton;
 
     @Override
     public void initialize(MontoyaApi api) {
@@ -670,7 +672,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         // Button panel
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.LEFT));
 
-        JButton refreshButton = new JButton("Refresh List");
+        refreshButton = new JButton("Refresh List");
         refreshButton.addActionListener(e -> refreshGatewayList());
         buttonPanel.add(refreshButton);
 
@@ -727,7 +729,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         });
         buttonPanel.add(updateButton);
 
-        JButton deleteButton = new JButton("Delete Gateway");
+        deleteButton = new JButton("Delete Gateway");
         deleteButton.addActionListener(e -> {
             int[] selectedRows = gatewaysTable.getSelectedRows();
             if (selectedRows.length > 0) {
@@ -759,16 +761,21 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         gatewaysToDelete.add(gatewayInfo);
                     }
 
-                    // Use SwingWorker to delete gateways in background
-                    SwingWorker<Map<String, Object>, Void> worker = new SwingWorker<>() {
+                    // Disable controls while the parallel deletion runs
+                    setGatewayButtonsEnabled(false);
+
+                    final int totalToDelete = gatewaysToDelete.size();
+
+                    // Use SwingWorker to delete gateways in background. Rows are removed from the
+                    // table as each delete succeeds (incremental UI); failures keep the real AWS
+                    // error message.
+                    SwingWorker<List<String>, Void> worker = new SwingWorker<>() {
                         @Override
-                        protected Map<String, Object> doInBackground() {
-                            Map<String, Object> result = new HashMap<>();
-                            List<String> successDeletes = Collections.synchronizedList(new ArrayList<>());
+                        protected List<String> doInBackground() {
                             List<String> failures = Collections.synchronizedList(new ArrayList<>());
 
                             // Create executor service for parallel execution
-                            ExecutorService executor = Executors.newFixedThreadPool(Math.min(gatewaysToDelete.size(), 10));
+                            ExecutorService executor = Executors.newFixedThreadPool(Math.min(totalToDelete, 8));
                             List<CompletableFuture<Void>> futures = new ArrayList<>();
 
                             for (Map<String, String> gateway : gatewaysToDelete) {
@@ -778,16 +785,16 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                     String region = gateway.get("region");
 
                                     try {
-                                        if (awsManager != null && awsManager.deleteGatewayInRegion(apiId, region)) {
-                                            successDeletes.add(apiId);
-                                            logging.logToOutput("Deleted gateway: " + apiId + " in region " + region);
-                                        } else {
-                                            failures.add(name + " (" + apiId + ") - " + region);
-                                            logging.logToError("Failed to delete gateway: " + apiId + " in region " + region);
+                                        if (awsManager == null) {
+                                            throw new IllegalStateException("AWS manager not initialized");
                                         }
+                                        awsManager.deleteGatewayInRegionOrThrow(apiId, region);
+                                        logging.logToOutput("Deleted gateway: " + apiId + " in region " + region);
+                                        // Remove this row from the table immediately on the EDT
+                                        SwingUtilities.invokeLater(() -> removeGatewayRow(apiId));
                                     } catch (Exception e) {
                                         failures.add(name + " (" + apiId + ") - " + region + ": " + e.getMessage());
-                                        logging.logToError("Exception deleting gateway " + apiId + ": " + e.getMessage());
+                                        logging.logToError("Failed to delete gateway " + apiId + " in region " + region + ": " + e.getMessage());
                                     }
                                 }, executor);
 
@@ -803,41 +810,18 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 executor.shutdown();
                             }
 
-                            result.put("success", successDeletes);
-                            result.put("failures", failures);
-                            return result;
+                            return failures;
                         }
 
                         @Override
                         protected void done() {
                             try {
-                                Map<String, Object> result = get();
-                                @SuppressWarnings("unchecked")
-                                List<String> successDeletes = (List<String>) result.get("success");
-                                @SuppressWarnings("unchecked")
-                                List<String> failures = (List<String>) result.get("failures");
-
-                                // Remove successfully deleted gateways from table (in reverse order)
-                                for (int i = gatewaysToDelete.size() - 1; i >= 0; i--) {
-                                    Map<String, String> gateway = gatewaysToDelete.get(i);
-                                    String apiId = gateway.get("apiId");
-                                    if (successDeletes.contains(apiId)) {
-                                        int modelRow = Integer.parseInt(gateway.get("modelRow"));
-                                        // Find current row index (may have changed)
-                                        for (int row = 0; row < gatewaysTableModel.getRowCount(); row++) {
-                                            if (gatewaysTableModel.getValueAt(row, 0).equals(apiId)) {
-                                                gatewaysTableModel.removeRow(row);
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-
-                                int successCount = successDeletes.size();
+                                List<String> failures = get();
                                 int failureCount = failures.size();
+                                int successCount = totalToDelete - failureCount;
 
                                 // Show summary
-                                if (gatewaysToDelete.size() > 1 || failureCount > 0) {
+                                if (totalToDelete > 1 || failureCount > 0) {
                                     String title = (failureCount == 0) ? "Success" : "Partial Success";
                                     int messageType = (failureCount == 0) ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
                                     StringBuilder summary = new StringBuilder(String.format("Deletion complete:\n\nSuccess: %d | Failed: %d", successCount, failureCount));
@@ -858,6 +842,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                     "Failed to delete gateways: " + ex.getMessage(),
                                     "Error",
                                     JOptionPane.ERROR_MESSAGE);
+                            } finally {
+                                setGatewayButtonsEnabled(true);
                             }
                         }
                     };
@@ -1077,48 +1063,66 @@ public class AwsIpRotatorExtension implements BurpExtension {
         }
 
         // Show progress message
-        logging.logToOutput("Refreshing gateway list across all AWS regions (this may take a few seconds)...");
+        logging.logToOutput("Refreshing gateway list across all AWS regions (results stream in per region)...");
 
-        // Clear table immediately
+        // Clear table and disable controls while loading
         gatewaysTableModel.setRowCount(0);
+        setGatewayButtonsEnabled(false);
 
-        // Use SwingWorker to query in background thread
-        SwingWorker<List<AwsIpRotatorManager.AwsIpRotatorGateway>, Void> worker = new SwingWorker<>() {
+        // Use SwingWorker to query in background thread; each region's results are streamed into
+        // the table as soon as that region returns, so the UI never blocks on all regions.
+        SwingWorker<Integer, Void> worker = new SwingWorker<>() {
             @Override
-            protected List<AwsIpRotatorManager.AwsIpRotatorGateway> doInBackground() {
-                // This runs in background thread - won't freeze UI
-                return awsManager.listGatewaysAllRegions();
+            protected Integer doInBackground() {
+                return awsManager.listGatewaysAllRegionsStreaming((region, gateways) ->
+                    SwingUtilities.invokeLater(() -> {
+                        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : gateways) {
+                            gatewaysTableModel.addRow(new Object[]{
+                                gateway.apiId,
+                                gateway.name,
+                                gateway.targetUrl,
+                                gateway.proxyUrl,
+                                gateway.region,
+                                gateway.createdDate.toString()
+                            });
+                        }
+                    }));
             }
 
             @Override
             protected void done() {
                 try {
-                    // This runs on UI thread after background work completes
-                    List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways = get();
-
-                    for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : gateways) {
-                        gatewaysTableModel.addRow(new Object[]{
-                            gateway.apiId,
-                            gateway.name,
-                            gateway.targetUrl,
-                            gateway.proxyUrl,
-                            gateway.region,
-                            gateway.createdDate.toString()
-                        });
-                    }
-
-                    logging.logToOutput("Refreshed gateway list: " + gateways.size() + " gateways found across all regions");
+                    int total = get();
+                    logging.logToOutput("Refreshed gateway list: " + total + " gateways found across all regions");
                 } catch (Exception ex) {
                     logging.logToError("Failed to refresh gateway list: " + ex.getMessage());
                     JOptionPane.showMessageDialog(mainPanel,
                         "Failed to refresh gateway list: " + ex.getMessage(),
                         "Error",
                         JOptionPane.ERROR_MESSAGE);
+                } finally {
+                    setGatewayButtonsEnabled(true);
                 }
             }
         };
 
         worker.execute();
+    }
+
+    /** Enable/disable the gateway list action buttons (used during async refresh/delete). */
+    private void setGatewayButtonsEnabled(boolean enabled) {
+        if (refreshButton != null) refreshButton.setEnabled(enabled);
+        if (deleteButton != null) deleteButton.setEnabled(enabled);
+    }
+
+    /** Remove the table row for the given API id, if present. Must be called on the EDT. */
+    private void removeGatewayRow(String apiId) {
+        for (int row = 0; row < gatewaysTableModel.getRowCount(); row++) {
+            if (apiId.equals(gatewaysTableModel.getValueAt(row, 0))) {
+                gatewaysTableModel.removeRow(row);
+                break;
+            }
+        }
     }
 
     /**
@@ -1484,6 +1488,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             this.regionCheckboxes = new HashMap<>();
             initComponents();
             pack();
+            setMinimumSize(new Dimension(640, 520));
             setLocationRelativeTo(parent);
         }
 
@@ -1528,7 +1533,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             hostTable.getColumnModel().getColumn(2).setMinWidth(130);
 
             JScrollPane tableScrollPane = new JScrollPane(hostTable);
-            tableScrollPane.setPreferredSize(new Dimension(550, Math.min(200, 30 + allHosts.size() * 25)));
+            tableScrollPane.setPreferredSize(new Dimension(600, 260));
             tableScrollPane.setBorder(BorderFactory.createTitledBorder("Domains (" + allHosts.size() + ")"));
 
             // Select All / Deselect All buttons
@@ -1555,8 +1560,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
             JPanel topPanel = new JPanel(new BorderLayout());
             topPanel.add(tableScrollPane, BorderLayout.CENTER);
             topPanel.add(selectButtonPanel, BorderLayout.SOUTH);
-
-            contentPanel.add(topPanel, BorderLayout.NORTH);
 
             // === Settings panel (stage name + regions) ===
             JPanel settingsPanel = new JPanel(new GridBagLayout());
@@ -1623,10 +1626,17 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 singleRegionCombo.setVisible(!multi);
                 selectAllRegions.setVisible(multi);
                 regionScrollPane.setVisible(multi);
-                pack();
+                revalidate();
+                repaint();
             });
 
-            contentPanel.add(settingsPanel, BorderLayout.CENTER);
+            // Draggable vertical split: domains on top, settings/regions below. Lets the user
+            // expand the domains list (it was previously capped and unresizable).
+            JSplitPane splitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT, topPanel, settingsPanel);
+            splitPane.setResizeWeight(0.55);
+            splitPane.setOneTouchExpandable(true);
+            splitPane.setContinuousLayout(true);
+            contentPanel.add(splitPane, BorderLayout.CENTER);
             add(contentPanel, BorderLayout.CENTER);
 
             // === Buttons ===

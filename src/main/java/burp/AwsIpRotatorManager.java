@@ -22,6 +22,8 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
 
 /**
  * AWS IP Rotator Manager - Handles AWS API Gateway operations for creating rotating IP proxies
@@ -350,76 +352,48 @@ public class AwsIpRotatorManager {
     /**
      * List all AWS IP Rotator gateways across all common AWS regions (parallel execution)
      */
+    /** Common AWS regions checked when listing gateways. */
+    private static final String[] COMMON_REGIONS = {
+        "us-east-1", "us-east-2", "us-west-1", "us-west-2",
+        "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1",
+        "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-southeast-1", "ap-southeast-2",
+        "ca-central-1", "sa-east-1"
+    };
+
     public List<AwsIpRotatorGateway> listGatewaysAllRegions() {
         List<AwsIpRotatorGateway> allGateways = Collections.synchronizedList(new ArrayList<>());
+        listGatewaysAllRegionsStreaming((region, gateways) -> allGateways.addAll(gateways));
+        return allGateways;
+    }
 
-        // Common AWS regions to check
-        String[] regions = {
-            "us-east-1", "us-east-2", "us-west-1", "us-west-2",
-            "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1",
-            "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-southeast-1", "ap-southeast-2",
-            "ca-central-1", "sa-east-1"
-        };
+    /**
+     * List gateways across all common regions in parallel, invoking {@code onRegionResult}
+     * with each region's gateways as soon as that region finishes — so callers can stream
+     * results into the UI instead of waiting for every region. Returns the total count.
+     *
+     * The callback may be invoked concurrently from multiple region threads; callers that
+     * touch Swing state must marshal onto the EDT themselves.
+     */
+    public int listGatewaysAllRegionsStreaming(BiConsumer<String, List<AwsIpRotatorGateway>> onRegionResult) {
+        AtomicInteger total = new AtomicInteger(0);
 
         // Create executor service for parallel execution
-        ExecutorService executor = Executors.newFixedThreadPool(Math.min(regions.length, 10));
+        ExecutorService executor = Executors.newFixedThreadPool(Math.min(COMMON_REGIONS.length, 10));
         List<CompletableFuture<Void>> futures = new ArrayList<>();
 
-        for (String regionName : regions) {
+        for (String regionName : COMMON_REGIONS) {
             CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                ApiGatewayClient tempClient = null;
-                try {
-                    Region targetRegion = Region.of(regionName);
-
-                    // Create temporary client for this region
-                    if (client != null) {
-                        tempClient = ApiGatewayClient.builder()
-                                .region(targetRegion)
-                                .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
-                                .build();
-                    } else {
-                        return;
-                    }
-
-                    // List gateways in this region
-                    GetRestApisRequest request = GetRestApisRequest.builder().build();
-                    GetRestApisResponse response = tempClient.getRestApis(request);
-
-                    for (RestApi api : response.items()) {
-                        try {
-                            String apiId = api.id();
-                            String targetUrl = getIntegrationUriForClient(tempClient, apiId);
-                            if (targetUrl != null) {
-                                String stageName = getStageName(tempClient, apiId);
-                                String proxyUrl = String.format("https://%s.execute-api.%s.amazonaws.com/%s/",
-                                        apiId, targetRegion.id(), stageName);
-
-                                allGateways.add(new AwsIpRotatorGateway(
-                                        apiId,
-                                        api.name(),
-                                        api.createdDate(),
-                                        targetUrl,
-                                        proxyUrl,
-                                        targetRegion.id()
-                                ));
-                            }
-                        } catch (Exception e) {
-                            // Skip APIs that don't have the expected structure
-                        }
-                    }
-                } catch (Exception e) {
-                    // Skip regions where we can't connect or don't have access
-                } finally {
-                    if (tempClient != null) {
-                        tempClient.close();
-                    }
+                List<AwsIpRotatorGateway> regionGateways = fetchGatewaysInRegion(regionName);
+                if (!regionGateways.isEmpty()) {
+                    total.addAndGet(regionGateways.size());
+                    onRegionResult.accept(regionName, regionGateways);
                 }
             }, executor);
 
             futures.add(future);
         }
 
-        // Wait for all regions to complete
+        // Wait for all regions to complete (callbacks have already fired as each finished)
         try {
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
         } catch (Exception e) {
@@ -428,7 +402,63 @@ public class AwsIpRotatorManager {
             executor.shutdown();
         }
 
-        return allGateways;
+        return total.get();
+    }
+
+    /**
+     * Fetch all IP Rotator gateways in a single region. Returns an empty list on any
+     * connection/access error so one bad region never aborts the others.
+     */
+    private List<AwsIpRotatorGateway> fetchGatewaysInRegion(String regionName) {
+        List<AwsIpRotatorGateway> regionGateways = new ArrayList<>();
+        ApiGatewayClient tempClient = null;
+        try {
+            Region targetRegion = Region.of(regionName);
+
+            // Create temporary client for this region
+            if (client != null) {
+                tempClient = ApiGatewayClient.builder()
+                        .region(targetRegion)
+                        .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
+                        .build();
+            } else {
+                return regionGateways;
+            }
+
+            // List gateways in this region
+            GetRestApisRequest request = GetRestApisRequest.builder().build();
+            GetRestApisResponse response = tempClient.getRestApis(request);
+
+            for (RestApi api : response.items()) {
+                try {
+                    String apiId = api.id();
+                    String targetUrl = getIntegrationUriForClient(tempClient, apiId);
+                    if (targetUrl != null) {
+                        String stageName = getStageName(tempClient, apiId);
+                        String proxyUrl = String.format("https://%s.execute-api.%s.amazonaws.com/%s/",
+                                apiId, targetRegion.id(), stageName);
+
+                        regionGateways.add(new AwsIpRotatorGateway(
+                                apiId,
+                                api.name(),
+                                api.createdDate(),
+                                targetUrl,
+                                proxyUrl,
+                                targetRegion.id()
+                        ));
+                    }
+                } catch (Exception e) {
+                    // Skip APIs that don't have the expected structure
+                }
+            }
+        } catch (Exception e) {
+            // Skip regions where we can't connect or don't have access
+        } finally {
+            if (tempClient != null) {
+                tempClient.close();
+            }
+        }
+        return regionGateways;
     }
 
     /**
@@ -439,37 +469,59 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Delete a AWS IP Rotator gateway in a specific region
+     * Delete a AWS IP Rotator gateway in a specific region. Convenience boolean wrapper around
+     * {@link #deleteGatewayInRegionOrThrow(String, String)} for single, non-concurrent deletes.
      */
     public boolean deleteGatewayInRegion(String apiId, String regionName) {
-        ApiGatewayClient tempClient = null;
         try {
-            Region targetRegion = Region.of(regionName);
-
-            // Create temporary client for the target region
-            if (client != null) {
-                tempClient = ApiGatewayClient.builder()
-                        .region(targetRegion)
-                        .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
-                        .build();
-            } else {
-                lastError = "Client not initialized";
-                return false;
-            }
-
-            DeleteRestApiRequest request = DeleteRestApiRequest.builder()
-                    .restApiId(apiId)
-                    .build();
-            tempClient.deleteRestApi(request);
+            deleteGatewayInRegionOrThrow(apiId, regionName);
             return true;
         } catch (Exception e) {
             lastError = "Failed to delete gateway in region " + regionName + ": " + e.getMessage();
             return false;
-        } finally {
-            if (tempClient != null) {
-                tempClient.close();
+        }
+    }
+
+    /**
+     * Delete a gateway in a specific region, retrying with exponential backoff + jitter when AWS
+     * throttles the API Gateway control plane ({@link TooManyRequestsException}). Throws the real
+     * exception on non-throttling errors, or once retries are exhausted — so callers can report the
+     * true cause instead of a generic failure. Does NOT touch the shared {@code lastError} field,
+     * making it safe to call concurrently from multiple threads.
+     */
+    public void deleteGatewayInRegionOrThrow(String apiId, String regionName) throws Exception {
+        if (client == null) {
+            throw new IllegalStateException("Client not initialized");
+        }
+
+        Region targetRegion = Region.of(regionName);
+        DeleteRestApiRequest request = DeleteRestApiRequest.builder()
+                .restApiId(apiId)
+                .build();
+
+        final int maxAttempts = 6;
+        long backoffMs = 800L;
+        TooManyRequestsException lastThrottle = null;
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try (ApiGatewayClient tempClient = ApiGatewayClient.builder()
+                    .region(targetRegion)
+                    .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
+                    .build()) {
+                tempClient.deleteRestApi(request);
+                return;
+            } catch (TooManyRequestsException e) {
+                lastThrottle = e;
+                if (attempt < maxAttempts) {
+                    long jitter = (long) (Math.random() * 250);
+                    Thread.sleep(Math.min(backoffMs, 16000L) + jitter);
+                    backoffMs *= 2;
+                }
             }
         }
+
+        throw new Exception("AWS throttled the delete request after " + maxAttempts
+                + " attempts (TooManyRequestsException)", lastThrottle);
     }
 
     /**
