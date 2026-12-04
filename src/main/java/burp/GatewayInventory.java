@@ -1,0 +1,404 @@
+package burp;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
+import software.amazon.awssdk.identity.spi.IdentityProvider;
+import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.regions.ServiceMetadata;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.*;
+import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
+import software.amazon.awssdk.services.apigatewayv2.model.GetApisRequest;
+
+import java.net.URI;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
+import java.util.function.Predicate;
+
+/** Read-only inventory of the configured partition's API Gateway control planes. */
+public final class GatewayInventory {
+    private static final Gson GSON = new Gson();
+    private static final int PAGE_SIZE = 25;
+    private static final int MAX_PAGE_SIZE = 500;
+    private static final int MAX_PARALLEL_REGIONS = 8;
+    private static final String PROXY_SUFFIX = "/{proxy}";
+    private static final ServiceMetadata REST_SERVICE = ApiGatewayClient.serviceMetadata();
+    private static final ServiceMetadata V2_SERVICE = ApiGatewayV2Client.serviceMetadata();
+
+    private final String partition;
+    private final Map<String, List<String>> supported;
+    private final Function<Region, ApiGatewayClient> restClient;
+    private final Function<Region, ApiGatewayV2Client> v2Client;
+
+    GatewayInventory(Region configuredRegion, IdentityProvider<? extends AwsCredentialsIdentity> credentials) {
+        this(configuredRegion,
+                r -> ApiGatewayClient.builder().region(r).credentialsProvider(credentials)
+                        .endpointOverride(endpoint(REST_SERVICE, r)).build(),
+                r -> ApiGatewayV2Client.builder().region(r).credentialsProvider(credentials)
+                        .endpointOverride(endpoint(V2_SERVICE, r)).build());
+    }
+
+    // Only this package can substitute clients (offline tests). Callers supply region IDs, never endpoints.
+    GatewayInventory(Region configuredRegion, Function<Region, ApiGatewayClient> restClient,
+                     Function<Region, ApiGatewayV2Client> v2Client) {
+        if (configuredRegion == null || !Region.regions().contains(configuredRegion) || configuredRegion.metadata() == null) {
+            throw new IllegalArgumentException("Unknown configured AWS region");
+        }
+        this.partition = configuredRegion.metadata().partition().id();
+        this.supported = Map.of("REST", regionsFor(REST_SERVICE), "V2", regionsFor(V2_SERVICE));
+        this.restClient = restClient;
+        this.v2Client = v2Client;
+    }
+
+    private List<String> regionsFor(ServiceMetadata service) {
+        // The service catalog also contains aliases such as fips-us-east-1; those are not regions.
+        return service.regions().stream().filter(Objects::nonNull).filter(Region.regions()::contains)
+                .filter(r -> !r.isGlobalRegion() && r.metadata() != null)
+                .filter(r -> partition.equals(r.metadata().partition().id()))
+                .map(Region::id).distinct().sorted().toList();
+    }
+
+    private static URI endpoint(ServiceMetadata service, Region region) {
+        // SDK region metadata gives an AWS hostname, not a URL. Pin it so environmental
+        // service-endpoint overrides cannot redirect these credentialed inventory calls.
+        return URI.create("https://" + service.endpointFor(region));
+    }
+
+    public String regions() {
+        return GSON.toJson(Map.of("partition", partition, "regions", supported));
+    }
+
+    /** COMPLETE refers only to this AWS page. A non-null nextPosition requires another call. */
+    public String list(String region, String kind, String position, String targetUrl) {
+        return list(region, kind, position, targetUrl, PAGE_SIZE, name -> true);
+    }
+
+    /**
+     * A page of up to 500 REST APIs filtered to targetUrl, in the shape of {@link #list}, for the check before
+     * creation. Only APIs named as this extension names a gateway for that target have their integration read,
+     * so the check costs one call per 500 APIs plus two per candidate, however many other APIs the account holds.
+     */
+    String creationPage(String region, String position, String targetUrl) {
+        String expected = AwsIpRotatorManager.gatewayName(targetUrl);
+        return list(region, "REST", position, targetUrl, MAX_PAGE_SIZE, expected::equalsIgnoreCase);
+    }
+
+    private String list(String region, String kind, String position, String targetUrl, int pageSize, Predicate<String> inspect) {
+        boolean knownKind = kind != null && supported.containsKey(kind);
+        boolean knownRegion = knownKind && region != null && supported.get(kind).contains(region);
+        Page page = new Page(knownRegion ? region : null, knownKind ? kind : null);
+        if (!knownKind) return page.error("INVALID_KIND");
+        if (!knownRegion) return page.error("UNSUPPORTED_REGION");
+
+        Target target = null;
+        if (targetUrl != null && !targetUrl.isEmpty()) {
+            if (!kind.equals("REST")) return page.error("FILTER_REST_ONLY");
+            try {
+                // Creation removes one terminal slash before appending /{proxy}.
+                target = Target.parse(targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl);
+            } catch (IllegalArgumentException e) {
+                return page.error("INVALID_TARGET");
+            }
+        }
+
+        String token = emptyToNull(position);
+        try {
+            Region awsRegion = Region.of(region);
+            String next = kind.equals("REST") ? readRest(awsRegion, token, target, page, pageSize, inspect) : readV2(awsRegion, token, page);
+            return page.finish(token, emptyToNull(next));
+        } catch (RuntimeException e) {
+            return page.error(errorCode(e));
+        }
+    }
+
+    private String readRest(Region region, String position, Target target, Page page, int pageSize, Predicate<String> inspect) {
+        try (ApiGatewayClient client = restClient.apply(region)) {
+            var response = client.getRestApis(GetRestApisRequest.builder().position(position).limit(pageSize).build());
+            for (RestApi api : response.items()) {
+                JsonObject item = page.row(api.id(), api.name(), "REST");
+                if (target != null) {
+                    if (!inspect.test(api.name())) continue;
+                    try {
+                        if (!matches(client, api.id(), target)) continue;
+                        item.addProperty("targetMatch", "MATCH");
+                    } catch (RuntimeException e) {
+                        item.addProperty("targetMatch", "UNKNOWN");
+                        item.addProperty("error", errorCode(e));
+                        page.partial();
+                    }
+                }
+                page.items.add(item);
+            }
+            return response.position();
+        }
+    }
+
+    private String readV2(Region region, String position, Page page) {
+        try (ApiGatewayV2Client client = v2Client.apply(region)) {
+            var response = client.getApis(GetApisRequest.builder().nextToken(position).maxResults(String.valueOf(PAGE_SIZE)).build());
+            for (var api : response.items()) {
+                page.items.add(page.row(api.apiId(), api.name(), api.protocolTypeAsString()));
+            }
+            return response.nextToken();
+        }
+    }
+
+    private static boolean matches(ApiGatewayClient client, String apiId, Target target) {
+        String backend = rotatorBackend(client, apiId);
+        return backend != null && target.equals(Target.parse(backend));
+    }
+
+    /**
+     * The literal backend base URL of a rotator-style REST API: a /{proxy+} resource whose ANY method is an
+     * HTTP_PROXY integration ending in /{proxy}. Returns null for every other API. The Burp UI lists the same APIs.
+     */
+    static String rotatorBackend(ApiGatewayClient client, String apiId) {
+        String position = null;
+        Set<String> seen = new HashSet<>();
+        do {
+            var resources = client.getResources(GetResourcesRequest.builder().restApiId(apiId).position(position).limit(500).build());
+            if (!resources.hasItems()) throw new IllegalStateException("Missing resource list");
+            for (Resource resource : resources.items()) {
+                if (!"/{proxy+}".equals(resource.path())) continue;
+                if (resource.hasResourceMethods() && !resource.resourceMethods().containsKey("ANY")) return null;
+                var integration = client.getIntegration(GetIntegrationRequest.builder()
+                        .restApiId(apiId).resourceId(resource.id()).httpMethod("ANY").build());
+                if (integration.type() == null || integration.type() == IntegrationType.UNKNOWN_TO_SDK_VERSION
+                        || integration.connectionType() == ConnectionType.UNKNOWN_TO_SDK_VERSION) {
+                    throw new IllegalStateException("Unknown integration type");
+                }
+                if (integration.type() != IntegrationType.HTTP_PROXY || integration.connectionType() == ConnectionType.VPC_LINK) return null;
+                String uri = integration.uri();
+                if (uri == null) throw new IllegalStateException("Missing proxy integration URI");
+                // Never resolve the backend. Callers compare or report only this literal endpoint.
+                return uri.endsWith(PROXY_SUFFIX) ? uri.substring(0, uri.length() - PROXY_SUFFIX.length()) : null;
+            }
+            position = emptyToNull(resources.position());
+            if (position != null && !seen.add(position)) throw new IllegalStateException("Resource pagination stalled");
+        } while (position != null);
+        return null;
+    }
+
+    /** REST regions of the connected partition that the rotator UI offers: the default scan for rotator gateways. */
+    List<String> rotatorRegions() {
+        return GatewayCreation.REGIONS.stream().filter(supported.get("REST")::contains).toList();
+    }
+
+    /**
+     * Every rotator gateway in the given regions (default: {@link #rotatorRegions()}), optionally only those whose
+     * backend is targetUrl. Regions are read completely and in parallel; regions unfinished after budget report TIMEOUT.
+     */
+    String rotators(String[] regions, String targetUrl, Duration budget) {
+        List<String> scan = regions == null || regions.length == 0 ? rotatorRegions() : Arrays.asList(regions);
+        if (scan.stream().anyMatch(r -> r == null || !supported.get("REST").contains(r)) || new HashSet<>(scan).size() != scan.size()) {
+            throw new IllegalArgumentException("Supply distinct REST API regions of the connected AWS partition.");
+        }
+        Target target = null;
+        if (targetUrl != null && !targetUrl.isEmpty()) {
+            try {
+                target = Target.parse(targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException("Supply one literal HTTP(S) base URL without credentials, query or fragment.");
+            }
+        }
+        Target filter = target;
+        long deadline = System.nanoTime() + budget.toNanos();
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(MAX_PARALLEL_REGIONS, scan.size()), r -> {
+            Thread t = new Thread(r, "rotator-mcp-scan");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            List<Future<RegionScan>> futures = new ArrayList<>();
+            for (String region : scan) futures.add(pool.submit(() -> scanRegion(region, filter)));
+            JsonArray regionStates = new JsonArray();
+            JsonArray gateways = new JsonArray();
+            boolean complete = true;
+            for (int i = 0; i < scan.size(); i++) {
+                RegionScan result;
+                try {
+                    result = futures.get(i).get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+                } catch (TimeoutException e) {
+                    result = RegionScan.failed(scan.get(i), "TIMEOUT", null);
+                } catch (ExecutionException e) {
+                    result = RegionScan.failed(scan.get(i), "ERROR", "UNAVAILABLE");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    result = RegionScan.failed(scan.get(i), "TIMEOUT", null);
+                }
+                complete &= "COMPLETE".equals(result.state().get("status").getAsString());
+                regionStates.add(result.state());
+                result.gateways().forEach(gateways::add);
+            }
+            JsonObject out = new JsonObject();
+            out.addProperty("complete", complete);
+            out.add("regions", regionStates);
+            out.add("gateways", gateways);
+            return out.toString();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private record RegionScan(JsonObject state, List<JsonObject> gateways) {
+        static RegionScan failed(String region, String status, String error) {
+            JsonObject state = new JsonObject();
+            state.addProperty("region", region);
+            state.addProperty("status", status);
+            if (error != null) state.addProperty("error", error);
+            return new RegionScan(state, List.of());
+        }
+    }
+
+    private RegionScan scanRegion(String region, Target filter) {
+        List<JsonObject> found = new ArrayList<>();
+        int uninspected = 0;
+        try (ApiGatewayClient client = restClient.apply(Region.of(region))) {
+            String position = null;
+            Set<String> seen = new HashSet<>();
+            do {
+                if (Thread.currentThread().isInterrupted()) return RegionScan.failed(region, "TIMEOUT", null);
+                var page = client.getRestApis(GetRestApisRequest.builder().position(position).limit(500).build());
+                for (RestApi api : page.items()) {
+                    try {
+                        String backend = rotatorBackend(client, api.id());
+                        if (backend == null || (filter != null && !sameTarget(filter, backend))) continue;
+                        found.add(rotatorRow(client, region, api, backend));
+                    } catch (RuntimeException e) {
+                        if (Thread.currentThread().isInterrupted()) return RegionScan.failed(region, "TIMEOUT", null);
+                        uninspected++;
+                    }
+                }
+                position = emptyToNull(page.position());
+                if (position != null && !seen.add(position)) throw new IllegalStateException("Pagination stalled");
+            } while (position != null);
+        } catch (RuntimeException e) {
+            if (Thread.currentThread().isInterrupted()) return RegionScan.failed(region, "TIMEOUT", null);
+            return RegionScan.failed(region, "ERROR", errorCode(e));
+        }
+        JsonObject state = new JsonObject();
+        state.addProperty("region", region);
+        state.addProperty("status", uninspected == 0 ? "COMPLETE" : "PARTIAL");
+        if (uninspected > 0) state.addProperty("uninspected", uninspected);
+        return new RegionScan(state, found);
+    }
+
+    private static boolean sameTarget(Target filter, String backend) {
+        try {
+            return filter.equals(Target.parse(backend));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    /** Built field by field from an allowlist, never by serializing an SDK response. */
+    private static JsonObject rotatorRow(ApiGatewayClient client, String region, RestApi api, String backend) {
+        JsonObject row = new JsonObject();
+        row.addProperty("region", region);
+        row.addProperty("apiId", api.id());
+        if (api.name() != null) row.addProperty("name", api.name());
+        if (api.createdDate() != null) row.addProperty("createdDate", api.createdDate().toString());
+        row.addProperty("targetUrl", backend);
+        var stages = client.getStages(GetStagesRequest.builder().restApiId(api.id()).build());
+        if (stages.hasItem() && !stages.item().isEmpty()) {
+            // The Burp UI routes through the first stage AWS returns.
+            row.addProperty("proxyUrl", String.format("https://%s.execute-api.%s.amazonaws.com/%s/",
+                    api.id(), region, stages.item().get(0).stageName()));
+        }
+        return row;
+    }
+
+    static boolean validTarget(String url) {
+        try { Target.parse(url); return true; }
+        catch (IllegalArgumentException e) { return false; }
+    }
+
+    private record Target(String scheme, String host, int port, String rawPath) {
+        static Target parse(String text) {
+            URI uri = URI.create(text);
+            String scheme = uri.getScheme();
+            if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    || uri.getHost() == null || uri.getRawUserInfo() != null || uri.getRawQuery() != null
+                    || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535
+                    || uri.getRawAuthority().endsWith(":")) {
+                throw new IllegalArgumentException("Expected a literal HTTP(S) backend URL");
+            }
+            String protocol = scheme.toLowerCase(Locale.ROOT);
+            int defaultPort = protocol.equals("https") ? 443 : 80;
+            int port = uri.getPort() == -1 ? defaultPort : uri.getPort();
+            return new Target(protocol, uri.getHost().toLowerCase(Locale.ROOT), port, uri.getRawPath());
+        }
+    }
+
+    private static String emptyToNull(String s) { return s == null || s.isEmpty() ? null : s; }
+
+    private static String errorCode(RuntimeException e) {
+        if (e instanceof AwsServiceException aws) {
+            return switch (aws.statusCode()) {
+                case 401, 403 -> "ACCESS_DENIED";
+                case 404 -> "NOT_FOUND";
+                case 429 -> "THROTTLED";
+                default -> "AWS_ERROR";
+            };
+        }
+        return "UNAVAILABLE";
+    }
+
+    /** Construct outbound JSON from an allowlist, never by serializing an SDK response or exception. */
+    private static final class Page {
+        final JsonObject json = new JsonObject();
+        final JsonArray items = new JsonArray();
+        final String region, kind;
+        Page(String region, String kind) {
+            this.region = region;
+            this.kind = kind;
+            json.addProperty("region", region);
+            json.addProperty("kind", kind);
+            json.addProperty("status", "COMPLETE");
+            json.add("items", items);
+            json.add("nextPosition", JsonNull.INSTANCE);
+        }
+        JsonObject row(String id, String name, String type) {
+            JsonObject row = new JsonObject();
+            row.addProperty("id", id);
+            row.addProperty("name", name);
+            row.addProperty("region", region);
+            row.addProperty("kind", kind);
+            row.addProperty("type", type);
+            return row;
+        }
+        void partial() { json.addProperty("status", "PARTIAL"); }
+        String finish(String position, String next) {
+            if (next != null && next.equals(position)) {
+                partial();
+                json.addProperty("error", "PAGINATION_STALLED");
+            } else {
+                json.addProperty("nextPosition", next);
+            }
+            return json.toString();
+        }
+        String error(String code) {
+            json.addProperty("status", "ERROR");
+            json.addProperty("error", code);
+            return json.toString();
+        }
+    }
+}

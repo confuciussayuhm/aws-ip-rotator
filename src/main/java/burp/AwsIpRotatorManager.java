@@ -33,6 +33,17 @@ public class AwsIpRotatorManager {
     private Region region;
     private String lastError;
 
+    public GatewayInventory inventory() {
+        ApiGatewayClient initialized = client;
+        if (initialized == null) throw new IllegalStateException("AWS client not initialized");
+        var config = initialized.serviceClientConfiguration();
+        return new GatewayInventory(config.region(), config.credentialsProvider());
+    }
+
+    RegionalGatewayCleanup cleanupBackend() {
+        return new RegionalGatewayCleanup(region, client.serviceClientConfiguration().credentialsProvider());
+    }
+
     /**
      * Initialize with default credentials provider (uses AWS credentials from environment/config)
      */
@@ -97,22 +108,25 @@ public class AwsIpRotatorManager {
     /**
      * Get the Swagger/OpenAPI template for AWS IP Rotator
      */
+    /** The REST API name this extension gives a gateway for targetUrl: aws_ip_rotator_ and the host with dots as underscores. */
+    static String gatewayName(String targetUrl) {
+        String base = targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl;
+        String domain;
+        try {
+            domain = new URL(base).getHost().replaceAll("\\.", "_");
+        } catch (Exception e) {
+            domain = "target";
+        }
+        return "aws_ip_rotator_" + domain;
+    }
+
     private String getSwaggerTemplate(String targetUrl) {
         // Remove trailing slash
         if (targetUrl.endsWith("/")) {
             targetUrl = targetUrl.substring(0, targetUrl.length() - 1);
         }
 
-        // Extract domain for title
-        String domain = "";
-        try {
-            URL url = new URL(targetUrl);
-            domain = url.getHost().replaceAll("\\.", "_");
-        } catch (Exception e) {
-            domain = "target";
-        }
-
-        String title = "aws_ip_rotator_" + domain;
+        String title = gatewayName(targetUrl);
         String versionDate = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
 
         return String.format("""
@@ -231,21 +245,32 @@ public class AwsIpRotatorManager {
      * This creates a temporary client for the specified region to create the gateway
      */
     public AwsIpRotatorGateway createGatewayInRegion(String targetUrl, String regionName, String stageName) {
-        ApiGatewayClient tempClient = null;
         try {
-            Region targetRegion = Region.of(regionName);
+            return createGatewayInRegionOrThrow(targetUrl, regionName, stageName);
+        } catch (Exception e) {
+            lastError = "Failed to create gateway in region " + regionName + ": " + e.getMessage();
+            return null;
+        }
+    }
 
-            // Create a temporary client for the target region using the same credentials provider
-            // as the main client
-            if (client != null) {
-                tempClient = ApiGatewayClient.builder()
-                        .region(targetRegion)
-                        .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
-                        .build();
-            } else {
-                lastError = "Client not initialized";
-                return null;
-            }
+    /** Thrown when the REST API was imported but its stage could not be deployed; the API still exists. */
+    static final class UndeployedGatewayException extends Exception {
+        final String apiId;
+        UndeployedGatewayException(String apiId, Exception cause) { super(cause.getMessage(), cause); this.apiId = apiId; }
+    }
+
+    /**
+     * Same as {@link #createGatewayInRegion(String, String, String)} but reports the failure to the caller
+     * instead of the shared {@code lastError} field, so parallel callers each see their own cause.
+     */
+    public AwsIpRotatorGateway createGatewayInRegionOrThrow(String targetUrl, String regionName, String stageName) throws Exception {
+        if (client == null) throw new IllegalStateException("Client not initialized");
+        Region targetRegion = Region.of(regionName);
+        // Uses the same credentials provider as the main client
+        try (ApiGatewayClient tempClient = ApiGatewayClient.builder()
+                .region(targetRegion)
+                .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
+                .build()) {
 
             String template = getSwaggerTemplate(targetUrl);
 
@@ -268,7 +293,11 @@ public class AwsIpRotatorManager {
                     .description("AWS IP Rotator Production Deployment")
                     .build();
 
-            tempClient.createDeployment(deployRequest);
+            try {
+                tempClient.createDeployment(deployRequest);
+            } catch (Exception e) {
+                throw new UndeployedGatewayException(apiId, e);
+            }
 
             // Build the proxy URL with custom stage name
             String proxyUrl = String.format("https://%s.execute-api.%s.amazonaws.com/%s/",
@@ -282,13 +311,6 @@ public class AwsIpRotatorManager {
                     proxyUrl,
                     targetRegion.id()
             );
-        } catch (Exception e) {
-            lastError = "Failed to create gateway in region " + regionName + ": " + e.getMessage();
-            return null;
-        } finally {
-            if (tempClient != null) {
-                tempClient.close();
-            }
         }
     }
 

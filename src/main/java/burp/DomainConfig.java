@@ -31,6 +31,11 @@ public class DomainConfig {
     }
 
     private final String domain;
+    private volatile boolean enabled = true;
+
+    public boolean isEnabled() { return enabled; }
+    public void setEnabled(boolean enabled) { this.enabled = enabled; }
+    public boolean isEffective(boolean masterEnabled) { return masterEnabled && enabled && !gateways.isEmpty(); }
     private final List<GatewayConfig> gateways;
     private RotationStrategy strategy;
     private final AtomicInteger roundRobinIndex;
@@ -82,7 +87,7 @@ public class DomainConfig {
      * Get the next gateway URL based on the rotation strategy
      */
     public String getNextGatewayUrl() {
-        if (gateways.isEmpty()) {
+        if (!enabled || gateways.isEmpty()) {
             return null;
         }
 
