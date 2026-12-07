@@ -13,10 +13,10 @@ import java.util.Set;
  * It owns the rewrite (stage path plus request path, Host, X-Original-Host, gateway host, port and scheme) and keeps
  * the client's own HTTP version upstream. It knows nothing of Burp: the {@link Sender} does the network part.
  * <p>
- * When a gateway gives no answer (the send throws, returns nothing, or returns something that did not come through API
- * Gateway), the request is tried again on another gateway of the same mapping, up to {@link #MAX_ATTEMPTS} gateways
- * in all. When none answers, the client gets a 502 naming the gateways tried. The request is never sent un-rotated to
- * its target. See docs/adr/0001-rotator-sends-and-retries-rotated-requests.md.
+ * When a gateway gives no answer (the send throws, returns nothing, or, through an execute-api stage URL, returns
+ * something that did not come through API Gateway), the request is tried again on another gateway of the same mapping,
+ * up to {@link #MAX_ATTEMPTS} gateways in all. When none answers, the client gets a 502 naming the gateways tried.
+ * The request is never sent un-rotated to its target. See docs/adr/0001-rotator-sends-and-retries-rotated-requests.md.
  */
 final class GatewayDispatcher {
     static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(60);
@@ -42,16 +42,25 @@ final class GatewayDispatcher {
 
     /**
      * A response to a rotated request, with the names of its headers (in any case: HTTP/2 sends them in lower case).
-     * The rotator relays it only when it came through API Gateway: every response from an API Gateway REST API, the
-     * target's relayed answer and the gateway's own errors alike, carries an x-amzn-RequestId header. A response
-     * without one did not come from the gateway: it is Burp's own error page for a send that failed (status 200,
-     * "An unknown error occurred."), so the rotator counts it as a failed attempt, not an answer.
+     * Through an execute-api stage URL, the rotator relays it only when it came through API Gateway: every response
+     * from API Gateway, the target's relayed answer and the gateway's own errors alike, carries its request id
+     * (x-amzn-RequestId from a REST API, apigw-requestid from an HTTP API). A response without one did not come from
+     * the gateway: it is Burp's own error page for a send that failed (status 200, "An unknown error occurred."), so
+     * the rotator counts it as a failed attempt, not an answer. Through any other gateway URL (a custom domain name,
+     * another proxy) nothing is known of its headers, so any response is the answer.
      */
     record Reply<R>(R response, List<String> headerNames) {
         static final String REQUEST_ID = "x-amzn-RequestId";
+        static final List<String> REQUEST_ID_HEADERS = List.of(REQUEST_ID, "apigw-requestid");
 
-        boolean throughApiGateway() {
-            return headerNames != null && headerNames.stream().anyMatch(REQUEST_ID::equalsIgnoreCase);
+        /** Whether this is the answer of the gateway it was sent through, rather than a failed send. */
+        boolean answers(GatewayConfig gateway) {
+            return !gateway.isExecuteApiStage() || throughApiGateway();
+        }
+
+        private boolean throughApiGateway() {
+            return headerNames != null && headerNames.stream()
+                    .anyMatch(name -> REQUEST_ID_HEADERS.stream().anyMatch(name::equalsIgnoreCase));
         }
     }
 
@@ -119,7 +128,7 @@ final class GatewayDispatcher {
                     Reply<R> reply = sender.send(outbound, RESPONSE_TIMEOUT);
                     // Any response from API Gateway, a 5xx included, is the answer: the target may already have acted
                     // on the request, so it is never sent again.
-                    if (reply != null && reply.throughApiGateway()) return new Answered<>(reply.response());
+                    if (reply != null && reply.answers(gateway)) return new Answered<>(reply.response());
                     error = reply == null ? "no response" : "not an API Gateway response";
                 } catch (Exception e) {
                     error = describe(e);

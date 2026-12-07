@@ -48,9 +48,12 @@ page text.
 - **The rotator sends and retries (covers 1, 2 and 4).** The rotator sends the rewritten request itself and answers the
   client with `RequestToBeSentAction.spoof`, as the #1 change did. That puts the outcome of every send in its hands,
   whatever made it fail. A failure counts as an attempt with no answer: the sender threw, returned nothing, timed
-  out, or returned a response without `x-amzn-RequestId`. Every API Gateway REST API response carries that header,
-  and Burp's error page does not, because it is unclear whether `sendRequest` reports a failed send by throwing, by
-  returning no response, or by returning its own page as a 200. Each retry goes to a different gateway of the same
+  out, or, through an `execute-api` stage URL, returned a response without API Gateway's request id. Every response
+  from API Gateway carries one (`x-amzn-RequestId` from a REST API, `apigw-requestid` from an HTTP API), and Burp's
+  error page does not, because it is unclear whether `sendRequest` reports a failed send by throwing, by returning
+  no response, or by returning its own page as a 200. A gateway URL that is not an `execute-api` stage URL (a custom
+  domain name, an HTTP API's default stage, another proxy) says nothing of its headers, so any response through it is
+  its answer and is never retried. Each retry goes to a different gateway of the same
   mapping, picked by the mapping's strategy from one snapshot of its gateway list. A transient upstream failure (1, 2)
   then costs one more attempt, and a dead gateway (4) is passed over.
 - **Gateway responses are final.** Any response from API Gateway, a 5xx included, goes to the client unchanged.
@@ -70,8 +73,8 @@ page text.
   to 3 × 60 s (API Gateway itself gives up on a target after 29 s and answers 504, which is final).
 - A timeout, or Burp's page after a partial exchange, may follow a request that did reach the target, so in those
   rare cases the retry can repeat it. We accept that so the client never gets a false 200.
-- Gateway URLs that do not reach an API Gateway REST API never carry `x-amzn-RequestId`, so their requests always get
-  a 502.
+- Through a gateway URL that is not an `execute-api` stage URL, the request-id check does not apply: Burp's error page
+  coming back through one is relayed as its answer, not retried.
 - On a Burp older than 2026.4 the extension can only hand the rewritten request back to Burp. It never sees the
   outcome there, so there is no retry and no 502.
 

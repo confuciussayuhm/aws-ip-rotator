@@ -24,6 +24,7 @@ public class GatewayConfig {
     private final String gatewayUrl;
     private final String region;
     private final int weight;
+    private final boolean executeApiStage;
 
     public GatewayConfig(String gatewayUrl, String region) {
         this(gatewayUrl, region, 100);
@@ -33,6 +34,7 @@ public class GatewayConfig {
         this.gatewayUrl = gatewayUrl;
         this.region = region;
         this.weight = Math.max(1, Math.min(100, weight)); // Clamp between 1-100
+        this.executeApiStage = apiId(gatewayUrl) != null;
     }
 
     public String getGatewayUrl() {
@@ -45,6 +47,11 @@ public class GatewayConfig {
 
     public int getWeight() {
         return weight;
+    }
+
+    /** Whether the URL is an API Gateway stage URL ({@link #STAGE_URL}), so every answer through it names a request id. */
+    boolean isExecuteApiStage() {
+        return executeApiStage;
     }
 
     @Override

@@ -1,6 +1,7 @@
 package burp;
 
 import org.junit.jupiter.api.Test;
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -316,6 +317,39 @@ class GatewayDispatcherTest {
         assertEquals(new GatewayDispatcher.Answered<>("504 Endpoint request timed out"), result);
         assertEquals(1, sent.size());
         assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test void relaysAnyResponseThroughAGatewayUrlThatIsNotAnExecuteApiStageWithoutTryingAnotherGateway() {
+        // A custom domain name, an HTTP API's default stage or another proxy: only an execute-api stage URL is known to
+        // answer with API Gateway's request id, so any response from anything else is its answer.
+        String customDomain = "https://api.gw.example.net/v1";
+        String httpApiDefaultStage = "https://def456ghij.execute-api.us-east-1.amazonaws.com";
+        String otherProxy = "http://gw.example.net:8080/stage/";
+        GatewayDispatcher.Sender<String> noRequestId = (outbound, timeout) -> {
+            sent.add(outbound);
+            return new GatewayDispatcher.Reply<>("answer from " + outbound.host(), List.of("Content-Type"));
+        };
+
+        for (String gateway : List.of(customDomain, httpApiDefaultStage, otherProxy)) {
+            sent.clear();
+            var result = dispatcher(mapped(DOMAIN, gateway, EAST, WEST)).dispatch(request(DOMAIN, "/", "HTTP/1.1"), noRequestId);
+
+            assertEquals(new GatewayDispatcher.Answered<>("answer from " + URI.create(gateway).getHost()), result, gateway);
+            assertEquals(1, sent.size(), gateway);
+        }
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test void acceptsAnHttpApisApigwRequestIdAsAnAnswerThroughApiGateway() {
+        GatewayDispatcher.Sender<String> httpApi = (outbound, timeout) -> {
+            sent.add(outbound);
+            return new GatewayDispatcher.Reply<>("answer", List.of("content-type", "apigw-requestid"));
+        };
+
+        var result = dispatcher(mapped(DOMAIN, EAST, WEST)).dispatch(request(DOMAIN, "/", "HTTP/2"), httpApi);
+
+        assertEquals(new GatewayDispatcher.Answered<>("answer"), result);
+        assertEquals(1, sent.size());
     }
 
     @Test void acceptsApiGatewaysRequestIdHeaderInAnyCaseAsHttp2SendsItInLowerCase() {

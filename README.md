@@ -144,9 +144,10 @@ The extension sends each rotated request to the gateway itself and answers the c
 - **Retry on another gateway:** when the chosen gateway gives no answer, the request is sent again through another
   gateway of the same domain mapping, chosen by the mapping's strategy and never one already tried, up to 3 gateways
   in all (fewer when the mapping has fewer). "No answer" means the send failed (a connection error, no response within
-  60 seconds, or a gateway URL that cannot be used) or what came back did not come through API Gateway. Every
-  response from an API Gateway REST API carries an `x-amzn-RequestId` header, so a response without one, such as
-  Burp's own "An unknown error occurred." page with status 200, counts as a failed attempt.
+  60 seconds, or a gateway URL that cannot be used) or, through an `execute-api` stage URL, what came back did not
+  come through API Gateway. Every response from API Gateway carries its request id (`x-amzn-RequestId` from a REST
+  API, `apigw-requestid` from an HTTP API), so a response without one, such as Burp's own "An unknown error
+  occurred." page with status 200, counts as a failed attempt.
 - **Gateway responses are final:** any response that came through API Gateway, a 4xx or 5xx included, is passed to
   the client unchanged and never retried, because the target may already have acted on the request.
 - **502 when every attempt fails:** the client gets `502 Bad Gateway` in its own HTTP version, as `text/plain`,
@@ -166,8 +167,10 @@ The extension sends each rotated request to the gateway itself and answers the c
   domain, the attempt (for example `attempt 1/3`), the gateway's API id and region, the cause (the exception's class
   and message, `no response`, or `not an API Gateway response`), the gateway URL, and whether the request was retried
   or the client got 502.
-- **Gateway URLs** must reach an API Gateway REST API (the `execute-api` URLs the extension creates, or a custom
-  domain name on one). Anything else never sends `x-amzn-RequestId`, so its requests always get 502.
+- **Gateway URLs** are normally the `execute-api` stage URLs the extension creates
+  (`https://<api-id>.execute-api.<region>.amazonaws.com/<stage>`). Through any other URL (a custom domain name, an
+  HTTP API's default stage, another proxy) the request-id check does not apply: any response is the answer and is
+  relayed, never retried.
 - **Redirects** from the gateway are passed to the client, not followed.
 - **Where it shows in Burp:** the request to the gateway appears in Logger as a request from Extensions.
 - Requests to a rotator gateway itself (the extension's own sends, and gateway tests) are never rotated again, even if
