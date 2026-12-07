@@ -43,8 +43,6 @@ final class GatewayProbe {
     static final String TOO_MANY = "This domain mapping has more than " + MAX_GATEWAYS + " gateways; test them with gatewayUrls, "
             + MAX_GATEWAYS + " at a time.";
 
-    private static final Pattern GATEWAY_URL = Pattern.compile(
-            "https://([a-z0-9]{1,32})\\.execute-api\\.([a-z0-9]+(?:-[a-z0-9]+)*)\\.amazonaws\\.com(?:\\.cn)?/[A-Za-z0-9_-]{1,128}/?");
     private static final Pattern REQUEST_PATH = Pattern.compile("/[\\x21-\\x7E&&[^#]]{0,2047}");
     private static final Pattern AWS_ERROR = Pattern.compile("[A-Za-z]{1,64}");
     private static final Pattern HEADER_NAME = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}");
@@ -97,7 +95,7 @@ final class GatewayProbe {
         var seen = new HashSet<String>();
         var gateways = new ArrayList<Gateway>();
         for (String url : urls) {
-            Matcher m = url == null ? null : GATEWAY_URL.matcher(url);
+            Matcher m = url == null ? null : GatewayConfig.STAGE_URL.matcher(url);
             if (m == null || !m.matches() || !seen.add(url)) throw new IllegalArgumentException(GATEWAY_URLS);
             gateways.add(new Gateway(url, m.group(2)));
         }
@@ -201,7 +199,7 @@ final class GatewayProbe {
         String awsError = awsError(reply.awsError());
         String body = reply.body() == null ? "" : reply.body();
         boolean gatewayError = awsError != null && !reply.relayed();
-        return new Result(g.url(), region(g), apiId(g.url()), gatewayError ? "AWS_ERROR" : "RESPONDED", reply.status(), elapsed,
+        return new Result(g.url(), region(g), GatewayConfig.apiId(g.url()), gatewayError ? "AWS_ERROR" : "RESPONDED", reply.status(), elapsed,
                 gatewayError ? awsError : null, gatewayError ? null : awsError, clip(reply.contentType(), CONTENT_TYPE_CHARS),
                 Math.max(0, reply.bodyLength()), body.isEmpty() ? null : clip(body, PREVIEW_CHARS), null);
     }
@@ -213,16 +211,11 @@ final class GatewayProbe {
     }
 
     private static Result noResponse(Gateway g, long elapsed, String error) {
-        return new Result(g.url(), region(g), apiId(g.url()), "NO_RESPONSE", null, elapsed, null, null, null, null, null, error);
+        return new Result(g.url(), region(g), GatewayConfig.apiId(g.url()), "NO_RESPONSE", null, elapsed, null, null, null, null, null, error);
     }
 
     private static String region(Gateway g) {
         return g.region() == null || g.region().isBlank() ? null : g.region();
-    }
-
-    private static String apiId(String url) {
-        Matcher m = GATEWAY_URL.matcher(url);
-        return m.matches() ? m.group(1) : null;
     }
 
     // API Gateway sends values like "ForbiddenException" or "ForbiddenException:http://internal.amazon.com/...".

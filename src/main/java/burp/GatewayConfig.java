@@ -1,9 +1,26 @@
 package burp;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /**
  * Configuration for a single AWS IP Rotator gateway
  */
 public class GatewayConfig {
+    /**
+     * An API Gateway REST API stage URL, as the rotator creates them:
+     * https://&lt;api-id&gt;.execute-api.&lt;region&gt;.amazonaws.com[.cn]/&lt;stage&gt;[/]. Group 1 is the api id, group 2 the region.
+     */
+    static final Pattern STAGE_URL = Pattern.compile(
+            "https://([a-z0-9]{1,32})\\.execute-api\\.([a-z0-9]+(?:-[a-z0-9]+)*)\\.amazonaws\\.com(?:\\.cn)?/[A-Za-z0-9_-]{1,128}/?");
+
+    /** The REST API id in an execute-api stage URL, or null for any other URL. */
+    static String apiId(String gatewayUrl) {
+        if (gatewayUrl == null) return null;
+        Matcher m = STAGE_URL.matcher(gatewayUrl);
+        return m.matches() ? m.group(1) : null;
+    }
+
     private final String gatewayUrl;
     private final String region;
     private final int weight;

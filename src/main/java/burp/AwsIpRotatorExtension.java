@@ -2510,8 +2510,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
     /**
      * Burp's side of rotation. It hands each request to {@link GatewayDispatcher}, which rewrites it for a gateway of
-     * its domain mapping; the rewritten request is sent here in the client's own HTTP version and the gateway's
-     * response answers the client (RequestToBeSentAction.spoof, Burp 2026.4 or later). On an older Burp it falls back
+     * its domain mapping; the rewritten request is sent here in the client's own HTTP version (and again through another
+     * gateway when no answer comes back) and the gateway's response, or the dispatcher's 502, answers the client
+     * (RequestToBeSentAction.spoof, Burp 2026.4 or later). On an older Burp it falls back
      * to handing the rewritten request back to Burp, which then picks the upstream HTTP version itself.
      */
     private class AwsIpRotatorHttpHandler implements HttpHandler {
@@ -2550,17 +2551,23 @@ public class AwsIpRotatorExtension implements BurpExtension {
             }
         }
 
-        private HttpResponse send(HttpRequest original, GatewayDispatcher.Outbound outbound, java.time.Duration timeout) {
+        // Burp's sendRequest documents no failure mode: it may throw, return no response, or return its own error page.
+        // The header names let the dispatcher tell a gateway's response from Burp's page (see GatewayDispatcher.Reply).
+        private GatewayDispatcher.Reply<HttpResponse> send(HttpRequest original, GatewayDispatcher.Outbound outbound,
+                                                           java.time.Duration timeout) {
             HttpRequestResponse exchange = api.http().sendRequest(rewrite(original, outbound), RequestOptions.requestOptions()
                     .withHttpMode(outbound.protocol() == GatewayDispatcher.Protocol.HTTP_2 ? HttpMode.HTTP_2 : HttpMode.HTTP_1)
                     .withRedirectionMode(RedirectionMode.NEVER)
                     .withResponseTimeout(timeout.toMillis()));
-            return exchange == null || !exchange.hasResponse() ? null : exchange.response();
+            if (exchange == null || !exchange.hasResponse()) return null;
+            HttpResponse response = exchange.response();
+            return new GatewayDispatcher.Reply<>(response,
+                    response.headers().stream().map(burp.api.montoya.http.message.HttpHeader::name).toList());
         }
 
         // Burp before 2026.4: rewrite only and let Burp send it. A request with no usable gateway goes nowhere.
         private RequestToBeSentAction handBackToBurp(HttpRequestToBeSent original, GatewayDispatcher.Request request) {
-            var result = dispatcher.dispatch(request, (outbound, timeout) -> outbound);
+            var result = dispatcher.route(request);
             if (result instanceof GatewayDispatcher.Answered<GatewayDispatcher.Outbound> rewritten) {
                 return RequestToBeSentAction.continueWith(rewrite(original, rewritten.response()));
             }

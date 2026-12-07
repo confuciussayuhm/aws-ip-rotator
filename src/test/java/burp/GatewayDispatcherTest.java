@@ -13,6 +13,7 @@ class GatewayDispatcherTest {
     private static final String EAST = "https://abc123defg.execute-api.us-east-1.amazonaws.com/v1";
     private static final String EAST_HOST = "abc123defg.execute-api.us-east-1.amazonaws.com";
     private static final String WEST = "https://xyz789hijk.execute-api.eu-west-1.amazonaws.com/v1/";
+    private static final String WEST_HOST = "xyz789hijk.execute-api.eu-west-1.amazonaws.com";
 
     record Settings(boolean enabled, Map<String, DomainConfig> mappings, boolean preserveOriginalHost)
             implements GatewayDispatcher.Settings {}
@@ -30,12 +31,17 @@ class GatewayDispatcherTest {
     }
     private final GatewayDispatcher.Sender<String> answering = (outbound, timeout) -> {
         sent.add(outbound);
-        return "answer from " + outbound.host();
+        return throughApiGateway("answer from " + outbound.host());
     };
+
+    /** A response as API Gateway sends it: every REST API response carries x-amzn-RequestId. */
+    private static GatewayDispatcher.Reply<String> throughApiGateway(String response) {
+        return new GatewayDispatcher.Reply<>(response, List.of("Content-Type", "x-amzn-RequestId", "x-amz-apigw-id"));
+    }
 
     private static Map<String, DomainConfig> mapped(String domain, String... gatewayUrls) {
         DomainConfig config = new DomainConfig(domain);
-        for (String url : gatewayUrls) config.addGateway(new GatewayConfig(url, "us-east-1"));
+        for (String url : gatewayUrls) config.addGateway(new GatewayConfig(url, url.contains(".eu-west-1.") ? "eu-west-1" : "us-east-1"));
         Map<String, DomainConfig> mappings = new ConcurrentHashMap<>();
         mappings.put(domain, config);
         return mappings;
@@ -110,7 +116,7 @@ class GatewayDispatcherTest {
         GatewayDispatcher.Sender<String> reentering = (outbound, timeout) -> {
             sent.add(outbound);
             var again = dispatcher.dispatch(request(outbound.host(), outbound.path(), "HTTP/1.1"), answering);
-            return again instanceof GatewayDispatcher.PassThrough ? "answer from " + outbound.host() : "rotated again";
+            return throughApiGateway(again instanceof GatewayDispatcher.PassThrough ? "answer from " + outbound.host() : "rotated again");
         };
 
         var result = dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), reentering);
@@ -156,7 +162,9 @@ class GatewayDispatcherTest {
 
     @Test void answersBadGatewayRatherThanPassingThroughWhenChoosingAGatewayFails() {
         DomainConfig racing = new DomainConfig(DOMAIN) {
-            @Override public String getNextGatewayUrl() { throw new ArithmeticException("/ by zero"); }
+            @Override public GatewayConfig chooseGateway(List<GatewayConfig> gateways, java.util.Collection<GatewayConfig> tried) {
+                throw new ArithmeticException("/ by zero");
+            }
         };
         racing.addGateway(new GatewayConfig(EAST, "us-east-1"));
         Map<String, DomainConfig> mappings = new ConcurrentHashMap<>(Map.of(DOMAIN, racing));
@@ -209,5 +217,222 @@ class GatewayDispatcherTest {
 
         assertEquals(List.of(GatewayDispatcher.Protocol.HTTP_1, GatewayDispatcher.Protocol.HTTP_1),
                 sent.stream().map(GatewayDispatcher.Outbound::protocol).toList());
+    }
+
+    @Test void answersBadGatewayWhenTheResponseDidNotComeThroughApiGateway() {
+        // Burp's own "An unknown error occurred." page: status 200, but none of API Gateway's headers (#4).
+        GatewayDispatcher.Sender<String> burpErrorPage = (outbound, timeout) -> {
+            sent.add(outbound);
+            return new GatewayDispatcher.Reply<>("HTTP/1.1 200 OK ... An unknown error occurred.", List.of("Content-Type", "Content-Length"));
+        };
+
+        var result = dispatcher(mapped(DOMAIN, EAST)).dispatch(request(DOMAIN, "/", "HTTP/1.1"), burpErrorPage);
+
+        String response = assertInstanceOf(GatewayDispatcher.BadGateway.class, result).response();
+        assertTrue(response.startsWith("HTTP/1.1 502 Bad Gateway\r\n"), response);
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0).contains("not an API Gateway response"), errors.get(0));
+    }
+
+    @Test void retriesOnAnotherGatewayOfTheMappingWhenTheChosenOneFailsBeforeItAnswers() {
+        GatewayDispatcher.Sender<String> eastFails = (outbound, timeout) -> {
+            sent.add(outbound);
+            if (outbound.gatewayUrl().equals(EAST)) throw new java.io.IOException("Connection reset");
+            return throughApiGateway("answer from " + outbound.host());
+        };
+
+        var result = dispatcher(mapped(DOMAIN, EAST, WEST)).dispatch(request(DOMAIN, "/cart", "HTTP/1.1"), eastFails);
+
+        assertEquals(new GatewayDispatcher.Answered<>("answer from " + WEST_HOST), result);
+        assertEquals(List.of(EAST, WEST), sent.stream().map(GatewayDispatcher.Outbound::gatewayUrl).toList());
+        assertEquals("/v1/cart", sent.get(1).path());
+    }
+
+    private final GatewayDispatcher.Sender<String> failing = (outbound, timeout) -> {
+        sent.add(outbound);
+        throw new java.io.IOException("Connection reset");
+    };
+
+    private static String[] gateways(int count) {
+        String[] urls = new String[count];
+        for (int i = 0; i < count; i++) urls[i] = "https://gw" + i + "apiid.execute-api.us-east-1.amazonaws.com/v1";
+        return urls;
+    }
+
+    @Test void triesAtMostThreeDifferentGatewaysBeforeAnsweringBadGateway() {
+        var result = dispatcher(mapped(DOMAIN, gateways(5))).dispatch(request(DOMAIN, "/", "HTTP/1.1"), failing);
+
+        assertInstanceOf(GatewayDispatcher.BadGateway.class, result);
+        assertEquals(3, sent.size());
+        assertEquals(3, sent.stream().map(GatewayDispatcher.Outbound::gatewayUrl).distinct().count());
+    }
+
+    @Test void theBadGatewayBodyNamesTheRotatorAndEachGatewayTriedWithItsError() {
+        GatewayDispatcher.Sender<String> bothFail = (outbound, timeout) -> {
+            sent.add(outbound);
+            if (outbound.gatewayUrl().equals(EAST)) throw new java.net.SocketException("Connection reset");
+            return null;
+        };
+
+        var result = dispatcher(mapped(DOMAIN, EAST, WEST)).dispatch(request(DOMAIN, "/", "HTTP/1.1"), bothFail);
+
+        String body = assertInstanceOf(GatewayDispatcher.BadGateway.class, result).response().split("\r\n\r\n", 2)[1];
+        assertTrue(body.startsWith("AWS IP Rotator "), body);
+        assertTrue(body.contains("abc123defg (us-east-1): java.net.SocketException: Connection reset"), body);
+        assertTrue(body.contains("xyz789hijk (eu-west-1): no response"), body);
+    }
+
+    @Test void logsEachFailedAttemptWithTheDomainTheGatewayTheAttemptAndTheCause() {
+        GatewayDispatcher.Sender<String> bothFail = (outbound, timeout) -> {
+            sent.add(outbound);
+            if (outbound.gatewayUrl().equals(EAST)) throw new java.net.SocketException("Connection reset");
+            return new GatewayDispatcher.Reply<>("Burp's error page", List.of("Content-Type"));
+        };
+
+        dispatcher(mapped(DOMAIN, EAST, WEST)).dispatch(request(DOMAIN, "/", "HTTP/1.1"), bothFail);
+
+        assertEquals(2, errors.size());
+        String first = errors.get(0);
+        String second = errors.get(1);
+        for (String part : List.of(DOMAIN, "attempt 1/2", "abc123defg (us-east-1)", "java.net.SocketException: Connection reset")) {
+            assertTrue(first.contains(part), part + " in " + first);
+        }
+        for (String part : List.of(DOMAIN, "attempt 2/2", "xyz789hijk (eu-west-1)", "not an API Gateway response",
+                "The client got 502 Bad Gateway")) {
+            assertTrue(second.contains(part), part + " in " + second);
+        }
+        assertFalse(first.contains("The client got 502"), first);
+    }
+
+    @Test void relaysAnyResponseFromApiGatewayIncludingA5xxWithoutTryingAnotherGateway() {
+        // The target may already have acted on the request: sending it again could repeat a non-idempotent action.
+        GatewayDispatcher.Sender<String> gatewayTimesOut = (outbound, timeout) -> {
+            sent.add(outbound);
+            return throughApiGateway("504 Endpoint request timed out");
+        };
+
+        var result = dispatcher(mapped(DOMAIN, gateways(3))).dispatch(request(DOMAIN, "/", "HTTP/1.1"), gatewayTimesOut);
+
+        assertEquals(new GatewayDispatcher.Answered<>("504 Endpoint request timed out"), result);
+        assertEquals(1, sent.size());
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test void acceptsApiGatewaysRequestIdHeaderInAnyCaseAsHttp2SendsItInLowerCase() {
+        GatewayDispatcher.Sender<String> overHttp2 = (outbound, timeout) ->
+                new GatewayDispatcher.Reply<>("answer", List.of("content-type", "x-amzn-requestid"));
+
+        var result = dispatcher(mapped(DOMAIN, EAST)).dispatch(request(DOMAIN, "/", "HTTP/2"), overHttp2);
+
+        assertEquals(new GatewayDispatcher.Answered<>("answer"), result);
+    }
+
+    @Test void retriesFromTheGatewaysTheMappingHadWhenTheRequestArrivedEvenIfItIsEditedMeanwhile() {
+        var mappings = mapped(DOMAIN, EAST, WEST);
+        DomainConfig mapping = mappings.get(DOMAIN);
+        GatewayDispatcher.Sender<String> editedDuringTheSend = (outbound, timeout) -> {
+            sent.add(outbound);
+            if (outbound.gatewayUrl().equals(EAST)) {
+                mapping.clearGateways();
+                throw new java.io.IOException("Connection reset");
+            }
+            return throughApiGateway("answer from " + outbound.host());
+        };
+
+        var result = dispatcher(mappings).dispatch(request(DOMAIN, "/", "HTTP/1.1"), editedDuringTheSend);
+
+        assertEquals(new GatewayDispatcher.Answered<>("answer from " + WEST_HOST), result);
+    }
+
+    @Test void keepsRotatingWhenTheMappingShrinksBehindTheRoundRobinPosition() {
+        var mappings = mapped(DOMAIN, gateways(3));
+        var dispatcher = dispatcher(mappings);
+        dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
+        dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
+        mappings.get(DOMAIN).removeGateway(new GatewayConfig(gateways(3)[2], "us-east-1"));
+
+        var result = dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
+
+        assertInstanceOf(GatewayDispatcher.Answered.class, result);
+        assertEquals(gateways(3)[0], sent.get(2).gatewayUrl());
+    }
+
+    @Test void rotatesSafelyWhileTheMappingIsEditedConcurrently() throws Exception {
+        var mappings = mapped(DOMAIN, EAST);
+        DomainConfig mapping = mappings.get(DOMAIN);
+        var dispatcher = dispatcher(mappings);
+        GatewayDispatcher.Sender<String> quiet = (outbound, timeout) -> throughApiGateway("ok");
+        var problems = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var tasks = new ArrayList<java.util.concurrent.Future<?>>();
+        for (int w = 0; w < 4; w++) {
+            int writer = w;
+            tasks.add(pool.submit(() -> {
+                start.await();
+                for (int i = 0; i < 400; i++) {
+                    var gateway = new GatewayConfig("https://w" + writer + "n" + i + ".execute-api.us-east-1.amazonaws.com/v1", "us-east-1");
+                    mapping.addGateway(gateway);
+                    if (i % 2 == 0) mapping.removeGateway(gateway);
+                }
+                return null;
+            }));
+        }
+        for (int r = 0; r < 4; r++) {
+            tasks.add(pool.submit(() -> {
+                start.await();
+                for (int i = 0; i < 400; i++) {
+                    var result = dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), quiet);
+                    if (!(result instanceof GatewayDispatcher.Answered)) problems.add(String.valueOf(result));
+                }
+                return null;
+            }));
+        }
+        start.countDown();
+        try {
+            for (var task : tasks) task.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertTrue(problems.isEmpty(), problems.size() + " requests were not answered, first: " + problems.peek());
+        assertEquals(1 + 4 * 200, mapping.getGatewayCount(), "every edit kept");
+    }
+
+    @Test void triesADifferentGatewayOnEachAttemptWhateverTheStrategy() {
+        for (var strategy : DomainConfig.RotationStrategy.values()) {
+            sent.clear();
+            var mappings = mapped(DOMAIN, gateways(3));
+            mappings.get(DOMAIN).setStrategy(strategy);
+
+            var result = dispatcher(mappings).dispatch(request(DOMAIN, "/", "HTTP/1.1"), failing);
+
+            assertInstanceOf(GatewayDispatcher.BadGateway.class, result, strategy.name());
+            assertEquals(3, sent.stream().map(GatewayDispatcher.Outbound::gatewayUrl).distinct().count(), strategy.name());
+        }
+    }
+
+    @Test void answersBadGatewayRatherThanPassingThroughWhenTheMappingHasNoGatewayLeftToUse() {
+        // Emptied between the check that the mapping rotates and the choice of a gateway.
+        DomainConfig emptied = new DomainConfig(DOMAIN) {
+            @Override public List<GatewayConfig> getGateways() { return List.of(); }
+        };
+        emptied.addGateway(new GatewayConfig(EAST, "us-east-1"));
+
+        var result = dispatcher(new ConcurrentHashMap<>(Map.of(DOMAIN, emptied)))
+                .dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
+
+        String response = assertInstanceOf(GatewayDispatcher.BadGateway.class, result).response();
+        assertTrue(response.contains("AWS IP Rotator"), response);
+        assertTrue(sent.isEmpty());
+        assertEquals(1, errors.size());
+    }
+
+    @Test void routesARequestForBurpToSendItselfWithoutSendingIt() {
+        var result = dispatcher(mapped(DOMAIN, EAST)).route(request(DOMAIN, "/cart", "HTTP/1.1"));
+
+        var outbound = assertInstanceOf(GatewayDispatcher.Answered.class, result).response();
+        assertEquals(new GatewayDispatcher.Outbound(EAST, EAST_HOST, 443, true, "/v1/cart", EAST_HOST, null,
+                GatewayDispatcher.Protocol.HTTP_1), outbound);
     }
 }

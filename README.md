@@ -141,10 +141,33 @@ The extension sends each rotated request to the gateway itself and answers the c
   HTTP/1.1, HTTP/2 as HTTP/2. Burp's project option *HTTP > HTTP/2 > Default to HTTP/2 if the server supports it* does
   not change this, so there is no setting to adjust, and HTTP/1.1-only tools (curl `--http1.1`, ffuf, sqlmap, scripted
   clients) read rotated responses just as browsers do.
-- **No answer:** when the gateway sends no response (connection failure, timeout after 60 seconds, or a gateway URL
-  that cannot be used), the client gets `502 Bad Gateway` with a short plain-text body from AWS IP Rotator, and the
-  cause is logged in **Extensions > AWS IP Rotator > Errors**. The request is never sent un-rotated to the target.
-  Any response from API Gateway, its own errors included, is passed to the client unchanged.
+- **Retry on another gateway:** when the chosen gateway gives no answer, the request is sent again through another
+  gateway of the same domain mapping, chosen by the mapping's strategy and never one already tried, up to 3 gateways
+  in all (fewer when the mapping has fewer). "No answer" means the send failed (a connection error, no response within
+  60 seconds, or a gateway URL that cannot be used) or what came back did not come through API Gateway. Every
+  response from an API Gateway REST API carries an `x-amzn-RequestId` header, so a response without one, such as
+  Burp's own "An unknown error occurred." page with status 200, counts as a failed attempt.
+- **Gateway responses are final:** any response that came through API Gateway, a 4xx or 5xx included, is passed to
+  the client unchanged and never retried, because the target may already have acted on the request.
+- **502 when every attempt fails:** the client gets `502 Bad Gateway` in its own HTTP version, as `text/plain`,
+  naming each gateway tried as API id (region) with its error:
+
+  ```
+  AWS IP Rotator could not get a response through an API Gateway for this request.
+  Gateways tried:
+  - abc123defg (us-east-1): java.net.SocketException: Connection reset
+  - xyz789hijk (eu-west-1): not an API Gateway response
+  See Extensions > AWS IP Rotator > Errors in Burp.
+  ```
+
+  It is never a 200, and the request is never sent un-rotated to the target, even when the mapping has no gateway
+  left to use at that moment.
+- **Where failures are logged:** each failed attempt is one line in **Extensions > AWS IP Rotator > Errors** with the
+  domain, the attempt (for example `attempt 1/3`), the gateway's API id and region, the cause (the exception's class
+  and message, `no response`, or `not an API Gateway response`), the gateway URL, and whether the request was retried
+  or the client got 502.
+- **Gateway URLs** must reach an API Gateway REST API (the `execute-api` URLs the extension creates, or a custom
+  domain name on one). Anything else never sends `x-amzn-RequestId`, so its requests always get 502.
 - **Redirects** from the gateway are passed to the client, not followed.
 - **Where it shows in Burp:** the request to the gateway appears in Logger as a request from Extensions.
 - Requests to a rotator gateway itself (the extension's own sends, and gateway tests) are never rotated again, even if
@@ -153,7 +176,8 @@ The extension sends each rotated request to the gateway itself and answers the c
 This needs **Burp 2026.4 or later**, the first release that lets an extension answer a request. On an older Burp the
 extension logs a warning at load and hands each rewritten request back to Burp to send, as earlier versions did. Burp
 then picks the upstream HTTP version itself: with its upstream HTTP/2 option on (the default), HTTP/1.1 clients get an
-unreadable `HTTP/2` response from rotated domains, so turn that option off in each project on an older Burp.
+unreadable `HTTP/2` response from rotated domains, so turn that option off in each project on an older Burp. There
+the extension never sees the outcome, so a failed send is neither retried nor answered with the rotator's 502.
 
 ## Stage Name Security
 
@@ -176,6 +200,8 @@ Use neutral names instead: `v1`, `v2`, `release`, `alpha`, `beta`, `stable`. Sta
 **AWS connection fails** — Confirm IAM permissions (`apigateway:*`), verify credentials, and try explicit Access Key & Secret if default credentials aren't working.
 
 **Stage name rejected** — The name is on the blacklist. Use `v1`, `v2`, `release`, `alpha`, or similar neutral names.
+
+**502 Bad Gateway from AWS IP Rotator** — No gateway tried gave an answer. The body lists each gateway tried and its error, and **Extensions > AWS IP Rotator > Errors** has one line per attempt. Errors that keep naming the same gateway point to that gateway: test it with `test_aws_gateways` or remove it from the mapping. Errors spread over every gateway point to the network path from Burp (an upstream proxy, connection limits).
 
 **403 from AWS** — Refresh the gateway list to confirm it still exists. Check AWS API Gateway quotas (600 per region default). Verify the gateway wasn't deleted from the AWS console.
 
