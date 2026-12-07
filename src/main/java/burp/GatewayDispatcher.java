@@ -65,19 +65,47 @@ final class GatewayDispatcher {
     }
 
     /** The parts of the client's request the rotator decides on. path includes the query string. */
-    record Request(boolean secure, String host, String path, String httpVersion) {}
+    record Request(boolean secure, String host, String path, HttpVersion version) {
+        /** httpVersion as Burp reports it, read once here. */
+        Request(boolean secure, String host, String path, String httpVersion) {
+            this(secure, host, path, HttpVersion.of(httpVersion));
+        }
+    }
+
+    /**
+     * The client's HTTP version as the rotator uses it: in the 502's status line, and for the {@link Protocol} it sends
+     * the request upstream in. Burp reports an HTTP/2 message as "HTTP/2"; anything but HTTP/1.0 counts as HTTP/1.1.
+     */
+    enum HttpVersion {
+        HTTP_1_0("HTTP/1.0"), HTTP_1_1("HTTP/1.1"), HTTP_2("HTTP/2");
+
+        private final String label;
+
+        HttpVersion(String label) {
+            this.label = label;
+        }
+
+        static HttpVersion of(String reported) {
+            String version = reported == null ? "" : reported.trim().toUpperCase(java.util.Locale.ROOT);
+            if (version.startsWith("HTTP/2")) return HTTP_2;
+            return version.equals("HTTP/1.0") ? HTTP_1_0 : HTTP_1_1;
+        }
+
+        Protocol protocol() {
+            return this == HTTP_2 ? Protocol.HTTP_2 : Protocol.HTTP_1;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
 
     /**
      * The HTTP version the rewritten request is sent upstream in: the client's own, so the gateway's response is already
-     * in the version the client reads. Burp reports an HTTP/2 message as "HTTP/2"; anything else is sent as HTTP/1.
+     * in the version the client reads. HTTP/1.0 and HTTP/1.1 both go as HTTP/1.
      */
-    enum Protocol {
-        HTTP_1, HTTP_2;
-
-        static Protocol of(String httpVersion) {
-            return httpVersion != null && httpVersion.trim().toUpperCase(java.util.Locale.ROOT).startsWith("HTTP/2") ? HTTP_2 : HTTP_1;
-        }
-    }
+    enum Protocol { HTTP_1, HTTP_2 }
 
     /**
      * The client's request, rewritten for one gateway: sent to host, which is also its Host header. originalHost is null
@@ -148,7 +176,7 @@ final class GatewayDispatcher {
             log.error("[AWS IP Rotator] " + request.host() + ": no gateway could be chosen: " + describe(e)
                     + ". The client got 502 Bad Gateway.");
         }
-        return new BadGateway<>(badGateway(request.httpVersion(), failures));
+        return new BadGateway<>(badGateway(request.version(), failures));
     }
 
     /** A gateway that was tried and did not answer, and why. */
@@ -182,20 +210,14 @@ final class GatewayDispatcher {
                   Strategy: %s""",
                 request.secure() ? "https" : "http", request.host(), request.path(),
                 outbound.https() ? "https" : "http", outbound.host(), outbound.path(),
-                request.host(), outbound.host(), outbound.host(), versionLabel(request.httpVersion()), strategy);
-    }
-
-    /** The client's HTTP version as the rotator uses it upstream: HTTP/2, HTTP/1.0, or HTTP/1.1 for anything else. */
-    private static String versionLabel(String clientVersion) {
-        if (Protocol.of(clientVersion) == Protocol.HTTP_2) return "HTTP/2";
-        return "HTTP/1.0".equalsIgnoreCase(clientVersion == null ? null : clientVersion.trim()) ? "HTTP/1.0" : "HTTP/1.1";
+                request.host(), outbound.host(), outbound.host(), request.version(), strategy);
     }
 
     /**
      * A plain-text 502 whose status line is in the client's own HTTP version. The body names the rotator and each
      * gateway tried, as apiId (region), with its error.
      */
-    static String badGateway(String clientVersion, List<Failure> failures) {
+    static String badGateway(HttpVersion clientVersion, List<Failure> failures) {
         StringBuilder body = new StringBuilder(
                 "AWS IP Rotator could not get a response through an API Gateway for this request.\n");
         if (failures.isEmpty()) {
@@ -207,7 +229,7 @@ final class GatewayDispatcher {
         body.append("See Extensions > AWS IP Rotator > Errors in Burp.\n");
         String text = body.toString();
         int length = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-        return versionLabel(clientVersion) + " 502 Bad Gateway\r\n"
+        return clientVersion + " 502 Bad Gateway\r\n"
                 + "Content-Type: text/plain; charset=utf-8\r\n"
                 + "Content-Length: " + length + "\r\n"
                 + "\r\n"
@@ -242,6 +264,6 @@ final class GatewayDispatcher {
         int port = gateway.getPort() != -1 ? gateway.getPort() : https ? 443 : 80;
         String path = GatewayConfig.underStage(gateway.getRawPath(), request.path());
         return new Outbound(gateway.getHost(), port, https, path, settings.preserveOriginalHost() ? request.host() : null,
-                Protocol.of(request.httpVersion()));
+                request.version().protocol());
     }
 }
