@@ -190,7 +190,7 @@ final class GatewayProbe {
         long started = System.nanoTime();
         Reply reply;
         try {
-            reply = sender.send(requestUrl(g.url(), path), method, headers, timeout);
+            reply = sender.send(GatewayConfig.underStage(g.url(), path), method, headers, timeout);
         } catch (Exception e) {
             return noResponse(g, elapsedMs(started), "SendFailed");
         }
@@ -202,12 +202,6 @@ final class GatewayProbe {
         return new Result(g.url(), region(g), GatewayConfig.apiId(g.url()), gatewayError ? "AWS_ERROR" : "RESPONDED", reply.status(), elapsed,
                 gatewayError ? awsError : null, gatewayError ? null : awsError, clip(reply.contentType(), CONTENT_TYPE_CHARS),
                 Math.max(0, reply.bodyLength()), body.isEmpty() ? null : clip(body, PREVIEW_CHARS), null);
-    }
-
-    /** The gateway's stage path, then the request path without its leading slash, as the rotator's HTTP handler builds it. */
-    static String requestUrl(String gatewayUrl, String path) {
-        String base = gatewayUrl.endsWith("/") ? gatewayUrl : gatewayUrl + "/";
-        return base + path.substring(1);
     }
 
     private static Result noResponse(Gateway g, long elapsed, String error) {

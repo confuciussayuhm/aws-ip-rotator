@@ -22,6 +22,15 @@ public class GatewayConfig {
         return m.matches() ? m.group(1) : null;
     }
 
+    /**
+     * A request path put under a stage: the stage (a gateway URL, or its path), one slash, then the request path without
+     * its leading slash. The rotator's handler and the gateway test both build what they send this way.
+     */
+    static String underStage(String stage, String requestPath) {
+        String base = stage.endsWith("/") ? stage : stage + "/";
+        return base + (requestPath.startsWith("/") ? requestPath.substring(1) : requestPath);
+    }
+
     private final String gatewayUrl;
     private final String region;
     private final int weight;

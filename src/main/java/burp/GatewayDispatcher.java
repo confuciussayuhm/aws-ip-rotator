@@ -245,9 +245,8 @@ final class GatewayDispatcher {
         }
         boolean https = "https".equalsIgnoreCase(scheme);
         int port = gateway.getPort() != -1 ? gateway.getPort() : https ? 443 : 80;
-        String stagePath = gateway.getRawPath().endsWith("/") ? gateway.getRawPath() : gateway.getRawPath() + "/";
-        String path = request.path().startsWith("/") ? request.path().substring(1) : request.path();
-        return new Outbound(gateway.getHost(), port, https, stagePath + path,
-                settings.preserveOriginalHost() ? request.host() : null, Protocol.of(request.httpVersion()));
+        String path = GatewayConfig.underStage(gateway.getRawPath(), request.path());
+        return new Outbound(gateway.getHost(), port, https, path, settings.preserveOriginalHost() ? request.host() : null,
+                Protocol.of(request.httpVersion()));
     }
 }

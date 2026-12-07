@@ -40,9 +40,9 @@ class GatewayProbeTest {
     }
 
     @Test void buildsTheRequestLikeTheRotatorHandler() {
-        assertEquals(EAST + "/", GatewayProbe.requestUrl(EAST, "/"));
-        assertEquals(EAST + "/api/x?a=1&b=%20", GatewayProbe.requestUrl(EAST, "/api/x?a=1&b=%20"));
-        assertEquals(WEST + "health", GatewayProbe.requestUrl(WEST, "/health"));
+        assertEquals(EAST + "/", GatewayConfig.underStage(EAST, "/"));
+        assertEquals(EAST + "/api/x?a=1&b=%20", GatewayConfig.underStage(EAST, "/api/x?a=1&b=%20"));
+        assertEquals(WEST + "health", GatewayConfig.underStage(WEST, "/health"));
     }
 
     @Test void reportsWhoAnsweredForEachGatewayInOrder() {
