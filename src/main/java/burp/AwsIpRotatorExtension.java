@@ -2508,6 +2508,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
         }
     }
 
+    /** The mode Burp sends a rewritten request upstream in: the client's own HTTP version (#1). */
+    static HttpMode httpMode(GatewayDispatcher.Protocol protocol) {
+        return protocol == GatewayDispatcher.Protocol.HTTP_2 ? HttpMode.HTTP_2 : HttpMode.HTTP_1;
+    }
+
     /**
      * Burp's side of rotation. It hands each request to {@link GatewayDispatcher}, which rewrites it for a gateway of
      * its domain mapping; the rewritten request is sent here in the client's own HTTP version (and again through another
@@ -2556,7 +2561,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         private GatewayDispatcher.Reply<HttpResponse> send(HttpRequest original, GatewayDispatcher.Outbound outbound,
                                                            java.time.Duration timeout) {
             HttpRequestResponse exchange = api.http().sendRequest(rewrite(original, outbound), RequestOptions.requestOptions()
-                    .withHttpMode(outbound.protocol() == GatewayDispatcher.Protocol.HTTP_2 ? HttpMode.HTTP_2 : HttpMode.HTTP_1)
+                    .withHttpMode(httpMode(outbound.protocol()))
                     .withRedirectionMode(RedirectionMode.NEVER)
                     .withResponseTimeout(timeout.toMillis()));
             if (exchange == null || !exchange.hasResponse()) return null;
