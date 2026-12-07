@@ -86,19 +86,23 @@ public final class GatewayInventory {
         return GSON.toJson(Map.of("partition", partition, "regions", supported));
     }
 
-    /** COMPLETE refers only to this AWS page. A non-null nextPosition requires another call. */
+    /**
+     * COMPLETE refers only to this AWS page. A non-null nextPosition requires another call.
+     * <p>
+     * Without targetUrl, a page holds up to 25 APIs of any kind. With targetUrl, a page covers up to 500 REST APIs and
+     * keeps only those named as this extension names a gateway for that target ({@link AwsIpRotatorManager#gatewayName})
+     * whose backend is targetUrl. Only those named APIs have their integration read, so a page costs one call per 500
+     * APIs plus two per candidate, however many other APIs the account holds. A renamed gateway is not found this way.
+     */
     public String list(String region, String kind, String position, String targetUrl) {
-        return list(region, kind, position, targetUrl, PAGE_SIZE, name -> true);
+        if (targetUrl == null || targetUrl.isEmpty()) return list(region, kind, position, null, PAGE_SIZE, name -> true);
+        String expected = AwsIpRotatorManager.gatewayName(targetUrl);
+        return list(region, kind, position, targetUrl, MAX_PAGE_SIZE, expected::equalsIgnoreCase);
     }
 
-    /**
-     * A page of up to 500 REST APIs filtered to targetUrl, in the shape of {@link #list}, for the check before
-     * creation. Only APIs named as this extension names a gateway for that target have their integration read,
-     * so the check costs one call per 500 APIs plus two per candidate, however many other APIs the account holds.
-     */
+    /** The check before creation: {@link #list} of REST APIs filtered to targetUrl. */
     String creationPage(String region, String position, String targetUrl) {
-        String expected = AwsIpRotatorManager.gatewayName(targetUrl);
-        return list(region, "REST", position, targetUrl, MAX_PAGE_SIZE, expected::equalsIgnoreCase);
+        return list(region, "REST", position, targetUrl);
     }
 
     private String list(String region, String kind, String position, String targetUrl, int pageSize, Predicate<String> inspect) {
@@ -203,8 +207,11 @@ public final class GatewayInventory {
     }
 
     /**
-     * Every rotator gateway in the given regions (default: {@link #rotatorRegions()}), optionally only those whose
-     * backend is targetUrl. Regions are read completely and in parallel; regions unfinished after budget report TIMEOUT.
+     * Every rotator gateway in the given regions (default: {@link #rotatorRegions()}), optionally only those for
+     * targetUrl: named as this extension names a gateway for that target, and with targetUrl as backend. Only named
+     * APIs have their backend read, so a region costs one call per 500 APIs plus a few per candidate; a renamed
+     * gateway is found only without targetUrl. Regions are read completely and in parallel; regions unfinished after
+     * budget report TIMEOUT.
      */
     String rotators(String[] regions, String targetUrl, Duration budget) {
         List<String> scan = regions == null || regions.length == 0 ? rotatorRegions() : Arrays.asList(regions);
@@ -220,6 +227,7 @@ public final class GatewayInventory {
             }
         }
         Target filter = target;
+        Predicate<String> named = target == null ? name -> true : AwsIpRotatorManager.gatewayName(targetUrl)::equalsIgnoreCase;
         long deadline = System.nanoTime() + budget.toNanos();
         ExecutorService pool = Executors.newFixedThreadPool(Math.min(MAX_PARALLEL_REGIONS, scan.size()), r -> {
             Thread t = new Thread(r, "rotator-mcp-scan");
@@ -228,7 +236,7 @@ public final class GatewayInventory {
         });
         try {
             List<Future<RegionScan>> futures = new ArrayList<>();
-            for (String region : scan) futures.add(pool.submit(() -> scanRegion(region, filter)));
+            for (String region : scan) futures.add(pool.submit(() -> scanRegion(region, filter, named)));
             JsonArray regionStates = new JsonArray();
             JsonArray gateways = new JsonArray();
             boolean complete = true;
@@ -268,7 +276,7 @@ public final class GatewayInventory {
         }
     }
 
-    private RegionScan scanRegion(String region, Target filter) {
+    private RegionScan scanRegion(String region, Target filter, Predicate<String> named) {
         List<JsonObject> found = new ArrayList<>();
         int uninspected = 0;
         try (ApiGatewayClient client = restClient.apply(Region.of(region))) {
@@ -278,6 +286,7 @@ public final class GatewayInventory {
                 if (Thread.currentThread().isInterrupted()) return RegionScan.failed(region, "TIMEOUT", null);
                 var page = client.getRestApis(GetRestApisRequest.builder().position(position).limit(500).build());
                 for (RestApi api : page.items()) {
+                    if (!named.test(api.name())) continue;
                     try {
                         String backend = rotatorBackend(client, api.id());
                         if (backend == null || (filter != null && !sameTarget(filter, backend))) continue;
