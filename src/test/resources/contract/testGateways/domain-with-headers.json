@@ -1,0 +1,44 @@
+{
+  "request": {
+    "domain": "target.example",
+    "gatewayUrls": [],
+    "method": "HEAD",
+    "path": "/api/health?probe=1",
+    "headers": [
+      "Authorization: Bearer secret-value"
+    ],
+    "timeoutSeconds": 10
+  },
+  "reply": {
+    "domain": "target.example",
+    "method": "HEAD",
+    "path": "/api/health?probe=1",
+    "headerNames": [
+      "Authorization"
+    ],
+    "results": [
+      {
+        "gatewayUrl": "https://ghi789.execute-api.ap-southeast-2.amazonaws.com/prod/",
+        "region": "ap-southeast-2",
+        "apiId": "ghi789",
+        "status": "AWS_ERROR",
+        "httpStatus": 403,
+        "elapsedMs": 100,
+        "awsError": "ForbiddenException",
+        "contentType": "application/json",
+        "bodyLength": 23,
+        "bodyPreview": "{\"message\":\"Forbidden\"}"
+      },
+      {
+        "gatewayUrl": "https://abc123.execute-api.us-east-1.amazonaws.com/v1/",
+        "apiId": "abc123",
+        "status": "RESPONDED",
+        "httpStatus": 200,
+        "elapsedMs": 200,
+        "contentType": "text/html; charset=utf-8",
+        "bodyLength": 5120,
+        "bodyPreview": "<!doctype html>\n<title>Home & \"more\"</title>\t<p class='x'>a=b</p>"
+      }
+    ]
+  }
+}
