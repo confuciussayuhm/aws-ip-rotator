@@ -157,8 +157,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms");
                     return page;
                 },
+                inventory::proxyUrl,
                 (target, region, stage) -> createForMcp(manager, target, region, stage),
-                (target, gateways, active) -> addCreatedToMapping(manager, target, gateways, active),
+                (target, gateways, active) -> addToMapping(manager, target, gateways, active),
                 gatewayAdmin::hasMappingAccess);
         gatewayAdmin.enable(inventory, cleanup, creation);
     }
@@ -181,43 +182,25 @@ public class AwsIpRotatorExtension implements BurpExtension {
         }
     }
 
-    private com.google.gson.JsonObject addCreatedToMapping(AwsIpRotatorManager manager, String target,
+    // Gateways the creation job made or found for the target, each with its deployed stage URL.
+    private com.google.gson.JsonObject addToMapping(AwsIpRotatorManager manager, String target,
             List<GatewayCreation.Created> gateways, java.util.function.BooleanSupplier active) {
         return UiCall.run(() -> {
             if (unloaded || awsManager != manager || !active.getAsBoolean()) throw new IllegalStateException("Session changed.");
-            String host = java.net.URI.create(target).getHost();
-            String key = config.domainConfigs.keySet().stream().filter(k -> k.equalsIgnoreCase(host)).findFirst()
-                    .orElse(host.toLowerCase(java.util.Locale.ROOT));
+            var m = MappingAddition.add(config.domainConfigs, target, gateways, config.enabled);
+            String key = m.get("domain").getAsString();
             DomainConfig dc = config.domainConfigs.get(key);
-            boolean isNew = dc == null;
-            if (isNew) {
-                dc = new DomainConfig(key);
-                config.domainConfigs.put(key, dc);
-            }
-            int before = dc.getGatewayCount();
-            for (GatewayCreation.Created g : gateways) {
-                String proxyUrl = g.proxyUrl().endsWith("/") ? g.proxyUrl().substring(0, g.proxyUrl().length() - 1) : g.proxyUrl();
-                dc.addGateway(new GatewayConfig(proxyUrl, g.region()));
-            }
-            if (isNew) {
-                mappingsTableModel.addMapping(dc);
-            } else {
-                for (int i = 0; i < mappingsTableModel.getRowCount(); i++) {
-                    if (key.equals(mappingsTableModel.getValueAt(i, 0))) {
-                        mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
-                        break;
-                    }
+            boolean listed = false;
+            for (int i = 0; i < mappingsTableModel.getRowCount() && !listed; i++) {
+                if (key.equals(mappingsTableModel.getValueAt(i, 0))) {
+                    mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
+                    listed = true;
                 }
             }
+            if (!listed) mappingsTableModel.addMapping(dc);
             saveDomainMappings();
             refreshMappingDetails.run();
-            logging.logToOutput("MCP creation: added " + (dc.getGatewayCount() - before) + " gateway(s) to mapping " + key);
-            var m = new com.google.gson.JsonObject();
-            m.addProperty("domain", key);
-            m.addProperty("added", dc.getGatewayCount() - before);
-            m.addProperty("gatewayCount", dc.getGatewayCount());
-            m.addProperty("enabled", dc.isEnabled());
-            m.addProperty("effective", dc.isEffective(config.enabled));
+            logging.logToOutput("MCP creation: added " + m.get("added").getAsInt() + " gateway(s) to mapping " + key);
             return m;
         });
     }

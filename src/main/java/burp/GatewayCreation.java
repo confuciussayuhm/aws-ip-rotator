@@ -48,8 +48,11 @@ final class GatewayCreation {
         }
     }
 
+    /** A gateway for the target's mapping: created by this job, or already there and reached through its deployed stage. */
     record Created(String region, String apiId, String proxyUrl) {}
     interface Pages { String read(String region, String position, String target); }
+    /** The proxy URL of a REST API's deployed stage, in the form a created gateway reports; null when it has none. */
+    interface Stages { String proxyUrl(String region, String apiId); }
     interface Creator { Created create(String targetUrl, String region, String stageName) throws Exception; }
     interface Mapper { JsonObject add(String targetUrl, List<Created> gateways, BooleanSupplier active); }
 
@@ -57,18 +60,20 @@ final class GatewayCreation {
     record Lookup(Check check, List<String> apiIds) {}
 
     private final Pages pages;
+    private final Stages stages;
     private final Creator creator;
     private final Mapper mapper;
     private final BooleanSupplier mappingAllowed;
     private final Duration maxWait;
     private ProgressJob current;
 
-    GatewayCreation(Pages pages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed) {
-        this(pages, creator, mapper, mappingAllowed, Duration.ofSeconds(MAX_WAIT_SECONDS));
+    GatewayCreation(Pages pages, Stages stages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed) {
+        this(pages, stages, creator, mapper, mappingAllowed, Duration.ofSeconds(MAX_WAIT_SECONDS));
     }
 
-    GatewayCreation(Pages pages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed, Duration maxWait) {
+    GatewayCreation(Pages pages, Stages stages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed, Duration maxWait) {
         this.pages = pages;
+        this.stages = stages;
         this.creator = creator;
         this.mapper = mapper;
         this.mappingAllowed = mappingAllowed;
@@ -110,32 +115,33 @@ final class GatewayCreation {
     }
 
     private void run(ProgressJob job, Draft draft, boolean addToMapping, BooleanSupplier active) {
-        Created[] created = new Created[job.size()];
+        Created[] mappable = new Created[job.size()];
         List<Runnable> tasks = new ArrayList<>();
         for (int i = 0; i < job.size(); i++) {
             int index = i;
             tasks.add(() -> {
                 Outcome o;
                 try {
-                    o = createIn(draft, job.outcome(index), active, phase -> job.phase(index, phase));
+                    o = createIn(draft, job.outcome(index), addToMapping, active, phase -> job.phase(index, phase));
                 } catch (RuntimeException e) {
                     o = failed(job.outcome(index), "InternalError");
                 }
-                created[index] = o.created();
+                mappable[index] = o.mappable();
                 job.finish(index, o.json());
             });
         }
         ProgressJob.runAll(tasks, MAX_PARALLEL, "rotator-mcp-create-region");
-        List<Created> made = new ArrayList<>();
-        for (Created c : created) {
-            if (c != null) made.add(c);
+        List<Created> gateways = new ArrayList<>();
+        for (Created c : mappable) {
+            if (c != null) gateways.add(c);
         }
-        if (addToMapping && !made.isEmpty()) job.trailer("mapping", addToMapping(draft.targetUrl(), made, active));
+        if (addToMapping && !gateways.isEmpty()) job.trailer("mapping", addToMapping(draft.targetUrl(), gateways, active));
     }
 
-    private record Outcome(JsonObject json, Created created) {}
+    /** mappable: the region's gateway to add to the mapping, if there is one. */
+    private record Outcome(JsonObject json, Created mappable) {}
 
-    private Outcome createIn(Draft draft, JsonObject r, BooleanSupplier active, Consumer<String> phase) {
+    private Outcome createIn(Draft draft, JsonObject r, boolean addToMapping, BooleanSupplier active, Consumer<String> phase) {
         String region = r.get("region").getAsString();
         if (!active.getAsBoolean()) return failed(r, "SessionChanged");
         phase.accept("CHECKING");
@@ -145,7 +151,7 @@ final class GatewayCreation {
             JsonArray ids = new JsonArray();
             lookup.apiIds().forEach(ids::add);
             r.add("apiIds", ids);
-            return new Outcome(r, null);
+            return new Outcome(r, addToMapping ? deployed(region, lookup.apiIds(), active) : null);
         }
         if (lookup.check() == Check.UNKNOWN) {
             r.addProperty("status", "UNVERIFIED");
@@ -165,6 +171,20 @@ final class GatewayCreation {
         } catch (Exception e) {
             return failed(r, errorCode(e));
         }
+    }
+
+    // The first of the region's existing gateways that has a deployed stage; one per region, so a rerun picks the same one.
+    private Created deployed(String region, List<String> apiIds, BooleanSupplier active) {
+        for (String apiId : apiIds) {
+            if (!active.getAsBoolean()) return null;
+            try {
+                String proxyUrl = stages.proxyUrl(region, apiId);
+                if (proxyUrl != null) return new Created(region, apiId, proxyUrl);
+            } catch (RuntimeException e) {
+                // Stages that cannot be read count as none: that gateway stays out of the mapping.
+            }
+        }
+        return null;
     }
 
     private JsonObject addToMapping(String targetUrl, List<Created> created, BooleanSupplier active) {

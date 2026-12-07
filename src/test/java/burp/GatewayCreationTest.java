@@ -28,6 +28,7 @@ class GatewayCreationTest {
     private final List<String> reads = Collections.synchronizedList(new ArrayList<>());
     private final List<String> creates = Collections.synchronizedList(new ArrayList<>());
     private final AtomicReference<List<GatewayCreation.Created>> mapped = new AtomicReference<>();
+    private final Map<String, String> stageUrls = new ConcurrentHashMap<>();
     private GatewayCreation.Creator creator = (t, r, s) -> {
         creates.add(r + ":" + s);
         return new GatewayCreation.Created(r, "id" + r.replace("-", ""), "https://x.execute-api." + r + ".amazonaws.com/" + s + "/");
@@ -57,7 +58,7 @@ class GatewayCreationTest {
             var pages = pagesByRegion.get(region);
             if (pages == null) throw new IllegalStateException("AccessDenied");
             return pages.get(position.isEmpty() ? 0 : Integer.parseInt(position));
-        }, (t, r, s) -> creator.create(t, r, s), (target, gateways, active) -> {
+        }, (region, apiId) -> stageUrls.get(region + "/" + apiId), (t, r, s) -> creator.create(t, r, s), (target, gateways, active) -> {
             mapped.set(gateways);
             var m = new JsonObject();
             m.addProperty("domain", "app.example.invalid");
@@ -149,16 +150,18 @@ class GatewayCreationTest {
         assertEquals("EXISTS", result(out, 1).get("status").getAsString());
     }
 
-    @Test void mappingReceivesOnlyNewlyCreatedGateways() {
+    @Test void mappingReceivesCreatedAndExistingGatewaysInRegionOrder() {
         clear(EU);
         pagesByRegion.put(US, List.of(page(US, "COMPLETE", null, "abc123=MATCH")));
+        stageUrls.put(US + "/abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/");
         var out = create(true, US, EU);
-        assertEquals(1, mapped.get().size());
-        assertEquals(EU, mapped.get().get(0).region());
-        assertEquals(1, out.getAsJsonObject("mapping").get("added").getAsInt());
+        assertEquals(List.of(new GatewayCreation.Created(US, "abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/"),
+                new GatewayCreation.Created(EU, "ideuwest1", "https://x.execute-api.eu-west-1.amazonaws.com/v1/")), mapped.get());
+        assertEquals(2, out.getAsJsonObject("mapping").get("added").getAsInt());
+        assertFalse(result(out, 0).has("proxyUrl"), "An EXISTS result keeps its shape");
     }
 
-    @Test void mappingIsSkippedWhenNothingWasCreated() {
+    @Test void mappingIsSkippedWhenNoGatewayCanBeMapped() {
         pagesByRegion.put(US, List.of(page(US, "COMPLETE", null, "abc123=MATCH")));
         assertFalse(create(true, US).has("mapping"));
         assertNull(mapped.get());
@@ -255,7 +258,7 @@ class GatewayCreationTest {
         var s = new GatewayCreation((region, position, target) -> {
             try { assertTrue(release.await(10, TimeUnit.SECONDS)); } catch (InterruptedException e) { throw new IllegalStateException(e); }
             return page(region, "COMPLETE", null);
-        }, (t, r, st) -> creator.create(t, r, st), (t, g, a) -> new JsonObject(), () -> true, Duration.ofMillis(200));
+        }, (region, apiId) -> null, (t, r, st) -> creator.create(t, r, st), (t, g, a) -> new JsonObject(), () -> true, Duration.ofMillis(200));
         var out = JsonParser.parseString(s.create(TARGET, "v1", new String[]{US}, false, () -> true)).getAsJsonObject();
         assertEquals("CHECKING", result(out, 0).get("status").getAsString());
         assertEquals(0, out.get("completed").getAsInt());

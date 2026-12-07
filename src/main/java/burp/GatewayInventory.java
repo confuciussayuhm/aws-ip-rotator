@@ -326,13 +326,29 @@ public final class GatewayInventory {
         if (api.name() != null) row.addProperty("name", api.name());
         if (api.createdDate() != null) row.addProperty("createdDate", api.createdDate().toString());
         row.addProperty("targetUrl", backend);
-        var stages = client.getStages(GetStagesRequest.builder().restApiId(api.id()).build());
-        if (stages.hasItem() && !stages.item().isEmpty()) {
-            // The Burp UI routes through the first stage AWS returns.
-            row.addProperty("proxyUrl", String.format("https://%s.execute-api.%s.amazonaws.com/%s/",
-                    api.id(), region, stages.item().get(0).stageName()));
-        }
+        String proxyUrl = stageUrl(client, region, api.id());
+        if (proxyUrl != null) row.addProperty("proxyUrl", proxyUrl);
         return row;
+    }
+
+    /**
+     * The URL the rotator routes through for a REST API in a region of the connected partition: its deployed stage,
+     * in the form a created gateway reports. Null when the API has no stage.
+     */
+    String proxyUrl(String region, String apiId) {
+        if (region == null || !supported.get("REST").contains(region)) {
+            throw new IllegalArgumentException("Supply a REST API region of the connected AWS partition.");
+        }
+        try (ApiGatewayClient client = restClient.apply(Region.of(region))) {
+            return stageUrl(client, region, apiId);
+        }
+    }
+
+    private static String stageUrl(ApiGatewayClient client, String region, String apiId) {
+        var stages = client.getStages(GetStagesRequest.builder().restApiId(apiId).build());
+        if (!stages.hasItem() || stages.item().isEmpty()) return null;
+        // The Burp UI routes through the first stage AWS returns.
+        return String.format("https://%s.execute-api.%s.amazonaws.com/%s/", apiId, region, stages.item().get(0).stageName());
     }
 
     static boolean validTarget(String url) {
