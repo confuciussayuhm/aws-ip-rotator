@@ -17,8 +17,8 @@ final class MappingAddition {
     static JsonObject add(Map<String, DomainConfig> domains, String targetUrl, List<GatewayCreation.Created> gateways,
             boolean masterEnabled) {
         String host = URI.create(targetUrl).getHost();
-        String key = domains.keySet().stream().filter(k -> k.equalsIgnoreCase(host)).findFirst()
-                .orElse(host.toLowerCase(Locale.ROOT));
+        var existing = DomainConfig.find(domains, host);
+        String key = existing != null ? existing.getKey() : host.toLowerCase(Locale.ROOT);
         DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
         int before = dc.getGatewayCount();
         for (GatewayCreation.Created g : gateways) {

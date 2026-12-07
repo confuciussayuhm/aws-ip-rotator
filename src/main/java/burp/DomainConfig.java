@@ -3,6 +3,7 @@ package burp;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -30,6 +31,14 @@ public class DomainConfig {
         public String toString() {
             return name().replace('_', ' ');
         }
+    }
+
+    /** The mapping of host, whatever the case of its key or of host, or null when there is none. */
+    static Map.Entry<String, DomainConfig> find(Map<String, DomainConfig> mappings, String host) {
+        for (Map.Entry<String, DomainConfig> entry : mappings.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(host)) return entry;
+        }
+        return null;
     }
 
     private final String domain;

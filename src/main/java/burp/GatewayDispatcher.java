@@ -217,13 +217,8 @@ final class GatewayDispatcher {
     /** The mapping that rotates requests to this host now, or null: master switch off, no mapping, paused or empty. */
     private DomainConfig activeMapping(String host) {
         if (host == null || !settings.enabled()) return null;
-        DomainConfig mapping = null;
-        for (Map.Entry<String, DomainConfig> entry : settings.mappings().entrySet()) {
-            if (host.equalsIgnoreCase(entry.getKey())) {
-                mapping = entry.getValue();
-                break;
-            }
-        }
+        var found = DomainConfig.find(settings.mappings(), host);
+        DomainConfig mapping = found == null ? null : found.getValue();
         return mapping != null && mapping.isEffective(true) ? mapping : null;
     }
 
