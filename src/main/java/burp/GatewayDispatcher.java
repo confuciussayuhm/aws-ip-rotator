@@ -122,10 +122,37 @@ final class GatewayDispatcher {
     record Answered<R>(R response) implements Result<R> {}
 
     /**
-     * No gateway answered. The client gets this complete HTTP response (a 502 in its own HTTP version) instead, and the
-     * request is never sent un-rotated to the target.
+     * No gateway answered: each gateway tried, with why it gave no answer (none when no gateway could be used). The
+     * client gets {@link #response()} instead, and the request is never sent un-rotated to the target.
      */
-    record BadGateway<R>(String response) implements Result<R> {}
+    record BadGateway<R>(HttpVersion version, List<Failure> failures) implements Result<R> {
+        BadGateway {
+            failures = List.copyOf(failures);
+        }
+
+        /**
+         * The complete plain-text 502, its status line in the client's own HTTP version. The body names the rotator and
+         * each gateway tried, as apiId (region), with its error.
+         */
+        String response() {
+            StringBuilder body = new StringBuilder(
+                    "AWS IP Rotator could not get a response through an API Gateway for this request.\n");
+            if (failures.isEmpty()) {
+                body.append("No gateway of the domain mapping could be used.\n");
+            } else {
+                body.append("Gateways tried:\n");
+                for (Failure f : failures) body.append("- ").append(f.gateway().label()).append(": ").append(f.error()).append('\n');
+            }
+            body.append("See Extensions > AWS IP Rotator > Errors in Burp.\n");
+            String text = body.toString();
+            int length = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            return version + " 502 Bad Gateway\r\n"
+                    + "Content-Type: text/plain; charset=utf-8\r\n"
+                    + "Content-Length: " + length + "\r\n"
+                    + "\r\n"
+                    + text;
+        }
+    }
 
     private final Settings settings;
     private final Log log;
@@ -176,7 +203,7 @@ final class GatewayDispatcher {
             log.error("[AWS IP Rotator] " + request.host() + ": no gateway could be chosen: " + describe(e)
                     + ". The client got 502 Bad Gateway.");
         }
-        return new BadGateway<>(badGateway(request.version(), failures));
+        return new BadGateway<>(request.version(), failures);
     }
 
     /** A gateway that was tried and did not answer, and why. */
@@ -211,29 +238,6 @@ final class GatewayDispatcher {
                 request.secure() ? "https" : "http", request.host(), request.path(),
                 outbound.https() ? "https" : "http", outbound.host(), outbound.path(),
                 request.host(), outbound.host(), outbound.host(), request.version(), strategy);
-    }
-
-    /**
-     * A plain-text 502 whose status line is in the client's own HTTP version. The body names the rotator and each
-     * gateway tried, as apiId (region), with its error.
-     */
-    static String badGateway(HttpVersion clientVersion, List<Failure> failures) {
-        StringBuilder body = new StringBuilder(
-                "AWS IP Rotator could not get a response through an API Gateway for this request.\n");
-        if (failures.isEmpty()) {
-            body.append("No gateway of the domain mapping could be used.\n");
-        } else {
-            body.append("Gateways tried:\n");
-            for (Failure f : failures) body.append("- ").append(f.gateway().label()).append(": ").append(f.error()).append('\n');
-        }
-        body.append("See Extensions > AWS IP Rotator > Errors in Burp.\n");
-        String text = body.toString();
-        int length = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-        return clientVersion + " 502 Bad Gateway\r\n"
-                + "Content-Type: text/plain; charset=utf-8\r\n"
-                + "Content-Length: " + length + "\r\n"
-                + "\r\n"
-                + text;
     }
 
     /** The mapping that rotates requests to this host now, or null: master switch off, no mapping, paused or empty. */
