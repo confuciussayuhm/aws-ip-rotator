@@ -230,18 +230,10 @@ final class GatewayDispatcher {
     private boolean isGatewayHost(String host) {
         for (DomainConfig mapping : settings.mappings().values()) {
             for (GatewayConfig gateway : mapping.getGateways()) {
-                if (gateway != null && host.equalsIgnoreCase(hostOf(gateway.getGatewayUrl()))) return true;
+                if (gateway != null && host.equalsIgnoreCase(gateway.host())) return true;
             }
         }
         return false;
-    }
-
-    private static String hostOf(String url) {
-        try {
-            return url == null ? null : URI.create(url).getHost();
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
     }
 
     /** Throws IllegalArgumentException for a gateway URL that is not an absolute http or https URL with a host. */

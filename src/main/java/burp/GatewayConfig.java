@@ -1,5 +1,6 @@
 package burp;
 
+import java.net.URI;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -24,7 +25,9 @@ public class GatewayConfig {
     private final String gatewayUrl;
     private final String region;
     private final int weight;
-    private final boolean executeApiStage;
+    // Parsed once: the rotator's handler reads them on every request.
+    private final String apiId;
+    private final String host;
 
     public GatewayConfig(String gatewayUrl, String region) {
         this(gatewayUrl, region, 100);
@@ -34,7 +37,16 @@ public class GatewayConfig {
         this.gatewayUrl = gatewayUrl;
         this.region = region;
         this.weight = Math.max(1, Math.min(100, weight)); // Clamp between 1-100
-        this.executeApiStage = apiId(gatewayUrl) != null;
+        this.apiId = apiId(gatewayUrl);
+        this.host = hostOf(gatewayUrl);
+    }
+
+    private static String hostOf(String url) {
+        try {
+            return url == null ? null : URI.create(url).getHost();
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     public String getGatewayUrl() {
@@ -51,13 +63,17 @@ public class GatewayConfig {
 
     /** The gateway as an operator recognises it: its REST API id (or its URL, for any other URL) and its region. */
     String label() {
-        String id = apiId(gatewayUrl);
-        return (id != null ? id : gatewayUrl) + " (" + (region == null || region.isBlank() ? "region unknown" : region) + ")";
+        return (apiId != null ? apiId : gatewayUrl) + " (" + (region == null || region.isBlank() ? "region unknown" : region) + ")";
     }
 
     /** Whether the URL is an API Gateway stage URL ({@link #STAGE_URL}), so every answer through it names a request id. */
     boolean isExecuteApiStage() {
-        return executeApiStage;
+        return apiId != null;
+    }
+
+    /** The host of the gateway URL, or null when the URL has none. */
+    String host() {
+        return host;
     }
 
     @Override

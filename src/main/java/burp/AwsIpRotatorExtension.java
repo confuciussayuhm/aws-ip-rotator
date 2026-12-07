@@ -215,12 +215,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
     private static boolean usesApi(GatewayConfig gateway, GatewayCleanup.Resource resource) {
         String prefix = resource.id() + ".execute-api." + resource.region() + ".";
-        try {
-            String host = java.net.URI.create(gateway.getGatewayUrl()).getHost();
-            return host != null && host.regionMatches(true, 0, prefix, 0, prefix.length());
-        } catch (IllegalArgumentException ignored) {
-            return false;
-        }
+        String host = gateway.host();
+        return host != null && host.regionMatches(true, 0, prefix, 0, prefix.length());
     }
 
     private boolean isMapped(GatewayCleanup.Resource resource) {
