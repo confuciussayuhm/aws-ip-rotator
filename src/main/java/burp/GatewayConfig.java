@@ -49,6 +49,12 @@ public class GatewayConfig {
         return weight;
     }
 
+    /** The gateway as an operator recognises it: its REST API id (or its URL, for any other URL) and its region. */
+    String label() {
+        String id = apiId(gatewayUrl);
+        return (id != null ? id : gatewayUrl) + " (" + (region == null || region.isBlank() ? "region unknown" : region) + ")";
+    }
+
     /** Whether the URL is an API Gateway stage URL ({@link #STAGE_URL}), so every answer through it names a request id. */
     boolean isExecuteApiStage() {
         return executeApiStage;

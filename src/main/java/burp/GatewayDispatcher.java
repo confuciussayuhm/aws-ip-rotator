@@ -137,7 +137,7 @@ final class GatewayDispatcher {
                 }
                 failures.add(new Failure(gateway, error));
                 log.error(String.format("[AWS IP Rotator] %s: attempt %d/%d through gateway %s failed: %s. Gateway URL: %s. %s",
-                        request.host(), attempt, attempts, label(gateway), error, gateway.getGatewayUrl(),
+                        request.host(), attempt, attempts, gateway.label(), error, gateway.getGatewayUrl(),
                         attempt < attempts ? "Retrying on another gateway." : "The client got 502 Bad Gateway."));
             }
             if (failures.isEmpty()) {
@@ -160,13 +160,6 @@ final class GatewayDispatcher {
         while (root.getCause() != null && root.getCause() != root) root = root.getCause();
         String text = root == e ? e.toString() : e + " (caused by " + root + ")";
         return text.replaceAll("\\p{Cntrl}", " ");
-    }
-
-    /** A gateway as an operator recognises it: its REST API id (or its URL, for any other URL) and its region. */
-    private static String label(GatewayConfig gateway) {
-        String apiId = GatewayConfig.apiId(gateway.getGatewayUrl());
-        String region = gateway.getRegion() == null || gateway.getRegion().isBlank() ? "region unknown" : gateway.getRegion();
-        return (apiId != null ? apiId : gateway.getGatewayUrl()) + " (" + region + ")";
     }
 
     /**
@@ -209,7 +202,7 @@ final class GatewayDispatcher {
             body.append("No gateway of the domain mapping could be used.\n");
         } else {
             body.append("Gateways tried:\n");
-            for (Failure f : failures) body.append("- ").append(label(f.gateway())).append(": ").append(f.error()).append('\n');
+            for (Failure f : failures) body.append("- ").append(f.gateway().label()).append(": ").append(f.error()).append('\n');
         }
         body.append("See Extensions > AWS IP Rotator > Errors in Burp.\n");
         String text = body.toString();
