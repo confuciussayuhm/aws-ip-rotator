@@ -195,8 +195,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
             List<GatewayCreation.Created> gateways, java.util.function.BooleanSupplier active) {
         return UiCall.run(() -> {
             if (unloaded || awsManager != manager || !active.getAsBoolean()) throw new IllegalStateException("Session changed.");
-            var m = MappingAddition.add(config.domainConfigs, target, gateways, config.enabled);
-            String key = m.get("domain").getAsString();
+            var added = MappingAddition.add(config.domainConfigs, target, gateways, config.enabled);
+            String key = added.domain();
             DomainConfig dc = config.domainConfigs.get(key);
             boolean listed = false;
             for (int i = 0; i < mappingsTableModel.getRowCount() && !listed; i++) {
@@ -208,8 +208,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
             if (!listed) mappingsTableModel.addMapping(dc);
             saveDomainMappings();
             refreshMappingDetails.run();
-            logging.logToOutput("MCP creation: added " + m.get("added").getAsInt() + " gateway(s) to mapping " + key);
-            return m;
+            logging.logToOutput("MCP creation: added " + added.added() + " gateway(s) to mapping " + key);
+            return added.toJson();
         });
     }
 
