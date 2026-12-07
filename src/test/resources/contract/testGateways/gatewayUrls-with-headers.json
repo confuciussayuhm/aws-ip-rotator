@@ -1,0 +1,82 @@
+{
+  "request": {
+    "domain": "",
+    "gatewayUrls": [
+      "https://abc123.execute-api.us-east-1.amazonaws.com/v1/",
+      "https://def456.execute-api.eu-west-1.amazonaws.com/v1",
+      "https://ghi789.execute-api.ap-southeast-2.amazonaws.com/prod/",
+      "https://jkl012.execute-api.sa-east-1.amazonaws.com/v1/",
+      "https://mno345.execute-api.eu-central-1.amazonaws.com/v1/"
+    ],
+    "method": "GET",
+    "path": "/account?tab=1",
+    "headers": [
+      "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+      "Cookie: session=secret-value; theme=dark",
+      "X-Trace:  1 "
+    ],
+    "timeoutSeconds": 5
+  },
+  "reply": {
+    "method": "GET",
+    "path": "/account?tab=1",
+    "headerNames": [
+      "User-Agent",
+      "Cookie",
+      "X-Trace"
+    ],
+    "results": [
+      {
+        "gatewayUrl": "https://abc123.execute-api.us-east-1.amazonaws.com/v1/",
+        "region": "us-east-1",
+        "apiId": "abc123",
+        "status": "RESPONDED",
+        "httpStatus": 200,
+        "elapsedMs": 100,
+        "contentType": "text/html; charset=utf-8",
+        "bodyLength": 5120,
+        "bodyPreview": "<!doctype html>\n<title>Home & \"more\"</title>\t<p class='x'>a=b</p>"
+      },
+      {
+        "gatewayUrl": "https://def456.execute-api.eu-west-1.amazonaws.com/v1",
+        "region": "eu-west-1",
+        "apiId": "def456",
+        "status": "RESPONDED",
+        "httpStatus": 403,
+        "elapsedMs": 200,
+        "targetAwsError": "MissingAuthenticationTokenException",
+        "contentType": "application/json",
+        "bodyLength": 42,
+        "bodyPreview": "{\"message\":\"Missing Authentication Token\"}"
+      },
+      {
+        "gatewayUrl": "https://ghi789.execute-api.ap-southeast-2.amazonaws.com/prod/",
+        "region": "ap-southeast-2",
+        "apiId": "ghi789",
+        "status": "AWS_ERROR",
+        "httpStatus": 403,
+        "elapsedMs": 300,
+        "awsError": "ForbiddenException",
+        "contentType": "application/json",
+        "bodyLength": 23,
+        "bodyPreview": "{\"message\":\"Forbidden\"}"
+      },
+      {
+        "gatewayUrl": "https://jkl012.execute-api.sa-east-1.amazonaws.com/v1/",
+        "region": "sa-east-1",
+        "apiId": "jkl012",
+        "status": "NO_RESPONSE",
+        "elapsedMs": 400,
+        "error": "NoResponse"
+      },
+      {
+        "gatewayUrl": "https://mno345.execute-api.eu-central-1.amazonaws.com/v1/",
+        "region": "eu-central-1",
+        "apiId": "mno345",
+        "status": "NO_RESPONSE",
+        "elapsedMs": 500,
+        "error": "SendFailed"
+      }
+    ]
+  }
+}
