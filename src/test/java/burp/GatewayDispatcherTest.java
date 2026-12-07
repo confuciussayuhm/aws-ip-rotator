@@ -463,10 +463,31 @@ class GatewayDispatcherTest {
     }
 
     @Test void routesARequestForBurpToSendItselfWithoutSendingIt() {
-        var result = dispatcher(mapped(DOMAIN, EAST)).route(request(DOMAIN, "/cart", "HTTP/1.1"));
+        var route = dispatcher(mapped(DOMAIN, EAST)).route(request(DOMAIN, "/cart", "HTTP/1.1"));
 
-        var outbound = assertInstanceOf(GatewayDispatcher.Answered.class, result).response();
-        assertEquals(new GatewayDispatcher.Outbound(EAST_HOST, 443, true, "/v1/cart", null,
-                GatewayDispatcher.Protocol.HTTP_1), outbound);
+        assertEquals(new GatewayDispatcher.Route.Rewritten(new GatewayDispatcher.Outbound(EAST_HOST, 443, true, "/v1/cart", null,
+                GatewayDispatcher.Protocol.HTTP_1)), route);
+    }
+
+    @Test void routesPastAnUnusableGatewayUrlToTheNextGateway() {
+        var route = dispatcher(mapped(DOMAIN, "ftp://gw.example.net/v1", EAST)).route(request(DOMAIN, "/", "HTTP/1.1"));
+
+        assertEquals(EAST_HOST, assertInstanceOf(GatewayDispatcher.Route.Rewritten.class, route).outbound().host());
+        assertEquals(1, errors.size());
+    }
+
+    @Test void routesARequestNowhereWhenNoGatewayOfItsMappingCanBeUsed() {
+        var route = dispatcher(mapped(DOMAIN, "not a url", "https:///v1")).route(request(DOMAIN, "/", "HTTP/1.1"));
+
+        assertEquals(new GatewayDispatcher.Route.Nowhere(), route);
+    }
+
+    @Test void leavesARequestUntouchedForBurpWhenItIsNotTheRotatorsToSend() {
+        var mappings = mapped(DOMAIN, EAST);
+        mappings.putAll(mapped(EAST_HOST, WEST));
+        var dispatcher = dispatcher(mappings);
+
+        assertEquals(new GatewayDispatcher.Route.Untouched(), dispatcher.route(request("other.example.com", "/", "HTTP/1.1")));
+        assertEquals(new GatewayDispatcher.Route.Untouched(), dispatcher.route(request(EAST_HOST, "/v1/", "HTTP/1.1")));
     }
 }

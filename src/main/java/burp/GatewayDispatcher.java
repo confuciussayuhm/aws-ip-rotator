@@ -50,8 +50,7 @@ final class GatewayDispatcher {
      * another proxy) nothing is known of its headers, so any response is the answer.
      */
     record Reply<R>(R response, List<String> headerNames) {
-        static final String REQUEST_ID = "x-amzn-RequestId";
-        static final List<String> REQUEST_ID_HEADERS = List.of(REQUEST_ID, "apigw-requestid");
+        static final List<String> REQUEST_ID_HEADERS = List.of("x-amzn-RequestId", "apigw-requestid");
 
         /** Whether this is the answer of the gateway it was sent through, rather than a failed send. */
         boolean answers(GatewayConfig gateway) {
@@ -163,47 +162,124 @@ final class GatewayDispatcher {
     }
 
     <R> Result<R> dispatch(Request request, Sender<R> sender) {
-        DomainConfig mapping = activeMapping(request.host());
+        DomainConfig mapping = mappingToRotate(request.host());
         if (mapping == null) return new PassThrough<>();
-        List<Failure> failures = new ArrayList<>();
-        try {
-            // Burp passes the rotator's own sends back through this handler: a gateway host is never rotated again,
-            // even when someone mapped it as a domain.
-            if (isGatewayHost(request.host())) return new PassThrough<>();
-            // One snapshot for the whole request: an edit of the mapping meanwhile cannot make a choice fail.
-            List<GatewayConfig> gateways = mapping.getGateways();
-            Set<GatewayConfig> tried = new HashSet<>();
-            int attempts = Math.min(MAX_ATTEMPTS, gateways.size());
-            for (int attempt = 1; attempt <= attempts; attempt++) {
-                GatewayConfig gateway = mapping.chooseGateway(gateways, tried);
-                if (gateway == null) break;
-                tried.add(gateway);
-                String error;
-                try {
-                    Outbound outbound = rewrite(request, gateway.getGatewayUrl());
-                    log.output(rewritten(request, outbound, mapping.getStrategy()));
-                    Reply<R> reply = sender.send(outbound, RESPONSE_TIMEOUT);
-                    // Any response from API Gateway, a 5xx included, is the answer: the target may already have acted
-                    // on the request, so it is never sent again.
-                    if (reply != null && reply.answers(gateway)) return new Answered<>(reply.response());
-                    error = reply == null ? "no response" : "not an API Gateway response";
-                } catch (Exception e) {
-                    error = describe(e);
-                }
-                failures.add(new Failure(gateway, error));
-                log.error(String.format("[AWS IP Rotator] %s: attempt %d/%d through gateway %s failed: %s. Gateway URL: %s. %s",
-                        request.host(), attempt, attempts, gateway.label(), error, gateway.getGatewayUrl(),
-                        attempt < attempts ? "Retrying on another gateway." : "The client got 502 Bad Gateway."));
+        Attempts attempts = new Attempts(request, mapping);
+        for (GatewayConfig gateway = attempts.next(); gateway != null; gateway = attempts.next()) {
+            String error;
+            try {
+                Reply<R> reply = sender.send(attempts.outboundFor(gateway), RESPONSE_TIMEOUT);
+                // The gateway's answer, a 5xx included, is final: the target may already have acted on the request, so
+                // it is never sent again.
+                if (reply != null && reply.answers(gateway)) return new Answered<>(reply.response());
+                error = reply == null ? "no response" : "not an API Gateway response";
+            } catch (Exception e) {
+                error = describe(e);
             }
-            if (failures.isEmpty()) {
-                log.error("[AWS IP Rotator] " + request.host() + ": the domain mapping has no gateway to use now. "
-                        + "The client got 502 Bad Gateway.");
-            }
-        } catch (RuntimeException e) {
-            log.error("[AWS IP Rotator] " + request.host() + ": no gateway could be chosen: " + describe(e)
-                    + ". The client got 502 Bad Gateway.");
+            attempts.failed(gateway, error);
         }
-        return new BadGateway<>(request.version(), failures);
+        return new BadGateway<>(request.version(), attempts.failures());
+    }
+
+    /**
+     * For a Burp that cannot take an answer from an extension (before 2026.4): where Burp is to send the request itself.
+     * Nothing is sent here: the first usable rewrite is the route, and Burp's own send of it cannot be checked or retried.
+     */
+    Route route(Request request) {
+        DomainConfig mapping = mappingToRotate(request.host());
+        if (mapping == null) return new Route.Untouched();
+        Attempts attempts = new Attempts(request, mapping);
+        for (GatewayConfig gateway = attempts.next(); gateway != null; gateway = attempts.next()) {
+            try {
+                return new Route.Rewritten(attempts.outboundFor(gateway));
+            } catch (RuntimeException e) {
+                attempts.failed(gateway, describe(e));
+            }
+        }
+        return new Route.Nowhere();
+    }
+
+    /** Where a Burp before 2026.4 is to send a request itself: see {@link #route}. */
+    sealed interface Route {
+        /** Not the rotator's to send: Burp sends it on untouched. */
+        record Untouched() implements Route {}
+
+        /** Burp sends this rewrite of the request. */
+        record Rewritten(Outbound outbound) implements Route {}
+
+        /** No gateway could be used: Burp sends it to no host at all, so it never reaches its target un-rotated. */
+        record Nowhere() implements Route {}
+    }
+
+    /** The mapping that rotates this host's requests now, or null when they are not the rotator's to send. */
+    private DomainConfig mappingToRotate(String host) {
+        DomainConfig mapping = activeMapping(host);
+        // Burp passes the rotator's own sends back through this handler: a gateway host is never rotated again, even
+        // when someone mapped it as a domain.
+        return mapping == null || isGatewayHost(host) ? null : mapping;
+    }
+
+    /**
+     * The gateways one request is tried on, up to {@link #MAX_ATTEMPTS} and each different, chosen one at a time by the
+     * mapping's strategy from one snapshot of its gateways: an edit of the mapping meanwhile cannot make a choice fail.
+     * It logs each rewrite, each failed attempt, and why no gateway was left to try.
+     */
+    private final class Attempts {
+        private final Request request;
+        private final DomainConfig mapping;
+        private final Set<GatewayConfig> tried = new HashSet<>();
+        private final List<Failure> failures = new ArrayList<>();
+        private List<GatewayConfig> gateways;
+        private int attempt;
+        private int max;
+
+        Attempts(Request request, DomainConfig mapping) {
+            this.request = request;
+            this.mapping = mapping;
+        }
+
+        /** The next gateway to try, or null when none is left: every attempt made, or no gateway could be chosen. */
+        GatewayConfig next() {
+            try {
+                if (gateways == null) {
+                    gateways = mapping.getGateways();
+                    max = Math.min(MAX_ATTEMPTS, gateways.size());
+                }
+                GatewayConfig gateway = attempt < max ? mapping.chooseGateway(gateways, tried) : null;
+                if (gateway == null) {
+                    if (failures.isEmpty()) {
+                        log.error("[AWS IP Rotator] " + request.host() + ": the domain mapping has no gateway to use now. "
+                                + "The client got 502 Bad Gateway.");
+                    }
+                    return null;
+                }
+                tried.add(gateway);
+                attempt++;
+                return gateway;
+            } catch (RuntimeException e) {
+                log.error("[AWS IP Rotator] " + request.host() + ": no gateway could be chosen: " + describe(e)
+                        + ". The client got 502 Bad Gateway.");
+                return null;
+            }
+        }
+
+        /** The request rewritten for gateway, and logged. Throws IllegalArgumentException for an unusable gateway URL. */
+        Outbound outboundFor(GatewayConfig gateway) {
+            Outbound outbound = rewrite(request, gateway.getGatewayUrl());
+            log.output(rewritten(request, outbound, mapping.getStrategy()));
+            return outbound;
+        }
+
+        void failed(GatewayConfig gateway, String error) {
+            failures.add(new Failure(gateway, error));
+            log.error(String.format("[AWS IP Rotator] %s: attempt %d/%d through gateway %s failed: %s. Gateway URL: %s. %s",
+                    request.host(), attempt, max, gateway.label(), error, gateway.getGatewayUrl(),
+                    attempt < max ? "Retrying on another gateway." : "The client got 502 Bad Gateway."));
+        }
+
+        List<Failure> failures() {
+            return failures;
+        }
     }
 
     /** A gateway that was tried and did not answer, and why. */
@@ -215,15 +291,6 @@ final class GatewayDispatcher {
         while (root.getCause() != null && root.getCause() != root) root = root.getCause();
         String text = root == e ? e.toString() : e + " (caused by " + root + ")";
         return text.replaceAll("\\p{Cntrl}", " ");
-    }
-
-    /**
-     * For a Burp that cannot take an answer from an extension (before 2026.4): the request rewritten for one gateway,
-     * for Burp to send itself. Nothing is sent here: the first usable rewrite is the outcome, and Burp's own send of it
-     * cannot be checked or retried.
-     */
-    Result<Outbound> route(Request request) {
-        return dispatch(request, (outbound, timeout) -> new Reply<>(outbound, List.of(Reply.REQUEST_ID)));
     }
 
     private static String rewritten(Request request, Outbound outbound, DomainConfig.RotationStrategy strategy) {

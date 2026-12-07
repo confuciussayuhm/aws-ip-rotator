@@ -2562,11 +2562,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Burp before 2026.4: rewrite only and let Burp send it. A request with no usable gateway goes nowhere.
         private RequestToBeSentAction handBackToBurp(HttpRequestToBeSent original, GatewayDispatcher.Request request) {
-            var result = dispatcher.route(request);
-            if (result instanceof GatewayDispatcher.Answered<GatewayDispatcher.Outbound> rewritten) {
-                return RequestToBeSentAction.continueWith(rewrite(original, rewritten.response()));
+            var route = dispatcher.route(request);
+            if (route instanceof GatewayDispatcher.Route.Rewritten rewritten) {
+                return RequestToBeSentAction.continueWith(rewrite(original, rewritten.outbound()));
             }
-            if (result instanceof GatewayDispatcher.BadGateway) {
+            if (route instanceof GatewayDispatcher.Route.Nowhere) {
                 return RequestToBeSentAction.continueWith(original.withService(HttpService.httpService(NOWHERE, 443, true)));
             }
             return RequestToBeSentAction.continueWith(original);
