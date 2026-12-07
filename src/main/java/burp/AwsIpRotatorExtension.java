@@ -2583,7 +2583,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         }
 
         private static HttpRequest rewrite(HttpRequest original, GatewayDispatcher.Outbound outbound) {
-            HttpRequest rewritten = original.withPath(outbound.path()).withUpdatedHeader("Host", outbound.hostHeader());
+            HttpRequest rewritten = original.withPath(outbound.path()).withUpdatedHeader("Host", outbound.host());
             if (outbound.originalHost() != null) rewritten = rewritten.withAddedHeader("X-Original-Host", outbound.originalHost());
             return rewritten.withService(HttpService.httpService(outbound.host(), outbound.port(), outbound.https()));
         }

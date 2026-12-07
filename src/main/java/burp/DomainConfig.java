@@ -4,7 +4,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Random;
-import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -85,15 +84,6 @@ public class DomainConfig {
 
     public void setStrategy(RotationStrategy strategy) {
         this.strategy = strategy;
-    }
-
-    /**
-     * Get the next gateway URL based on the rotation strategy
-     */
-    public String getNextGatewayUrl() {
-        if (!enabled) return null;
-        GatewayConfig gateway = chooseGateway(getGateways(), Set.of());
-        return gateway == null ? null : gateway.getGatewayUrl();
     }
 
     /**

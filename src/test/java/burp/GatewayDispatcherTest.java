@@ -64,7 +64,7 @@ class GatewayDispatcherTest {
     @Test void rewritesTheRequestOntoTheGatewayStagePath() {
         dispatcher(mapped(DOMAIN, EAST)).dispatch(request(DOMAIN, "/cart/items?id=1&q=a%20b", "HTTP/1.1"), answering);
 
-        assertEquals(new GatewayDispatcher.Outbound(EAST, EAST_HOST, 443, true, "/v1/cart/items?id=1&q=a%20b", EAST_HOST, null,
+        assertEquals(new GatewayDispatcher.Outbound(EAST_HOST, 443, true, "/v1/cart/items?id=1&q=a%20b", null,
                 GatewayDispatcher.Protocol.HTTP_1), sent.get(0));
     }
 
@@ -238,14 +238,14 @@ class GatewayDispatcherTest {
     @Test void retriesOnAnotherGatewayOfTheMappingWhenTheChosenOneFailsBeforeItAnswers() {
         GatewayDispatcher.Sender<String> eastFails = (outbound, timeout) -> {
             sent.add(outbound);
-            if (outbound.gatewayUrl().equals(EAST)) throw new java.io.IOException("Connection reset");
+            if (outbound.host().equals(EAST_HOST)) throw new java.io.IOException("Connection reset");
             return throughApiGateway("answer from " + outbound.host());
         };
 
         var result = dispatcher(mapped(DOMAIN, EAST, WEST)).dispatch(request(DOMAIN, "/cart", "HTTP/1.1"), eastFails);
 
         assertEquals(new GatewayDispatcher.Answered<>("answer from " + WEST_HOST), result);
-        assertEquals(List.of(EAST, WEST), sent.stream().map(GatewayDispatcher.Outbound::gatewayUrl).toList());
+        assertEquals(List.of(EAST_HOST, WEST_HOST), sent.stream().map(GatewayDispatcher.Outbound::host).toList());
         assertEquals("/v1/cart", sent.get(1).path());
     }
 
@@ -265,13 +265,13 @@ class GatewayDispatcherTest {
 
         assertInstanceOf(GatewayDispatcher.BadGateway.class, result);
         assertEquals(3, sent.size());
-        assertEquals(3, sent.stream().map(GatewayDispatcher.Outbound::gatewayUrl).distinct().count());
+        assertEquals(3, sent.stream().map(GatewayDispatcher.Outbound::host).distinct().count());
     }
 
     @Test void theBadGatewayBodyNamesTheRotatorAndEachGatewayTriedWithItsError() {
         GatewayDispatcher.Sender<String> bothFail = (outbound, timeout) -> {
             sent.add(outbound);
-            if (outbound.gatewayUrl().equals(EAST)) throw new java.net.SocketException("Connection reset");
+            if (outbound.host().equals(EAST_HOST)) throw new java.net.SocketException("Connection reset");
             return null;
         };
 
@@ -286,7 +286,7 @@ class GatewayDispatcherTest {
     @Test void logsEachFailedAttemptWithTheDomainTheGatewayTheAttemptAndTheCause() {
         GatewayDispatcher.Sender<String> bothFail = (outbound, timeout) -> {
             sent.add(outbound);
-            if (outbound.gatewayUrl().equals(EAST)) throw new java.net.SocketException("Connection reset");
+            if (outbound.host().equals(EAST_HOST)) throw new java.net.SocketException("Connection reset");
             return new GatewayDispatcher.Reply<>("Burp's error page", List.of("Content-Type"));
         };
 
@@ -366,7 +366,7 @@ class GatewayDispatcherTest {
         DomainConfig mapping = mappings.get(DOMAIN);
         GatewayDispatcher.Sender<String> editedDuringTheSend = (outbound, timeout) -> {
             sent.add(outbound);
-            if (outbound.gatewayUrl().equals(EAST)) {
+            if (outbound.host().equals(EAST_HOST)) {
                 mapping.clearGateways();
                 throw new java.io.IOException("Connection reset");
             }
@@ -388,7 +388,7 @@ class GatewayDispatcherTest {
         var result = dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
 
         assertInstanceOf(GatewayDispatcher.Answered.class, result);
-        assertEquals(gateways(3)[0], sent.get(2).gatewayUrl());
+        assertEquals(URI.create(gateways(3)[0]).getHost(), sent.get(2).host());
     }
 
     @Test void rotatesSafelyWhileTheMappingIsEditedConcurrently() throws Exception {
@@ -442,7 +442,7 @@ class GatewayDispatcherTest {
             var result = dispatcher(mappings).dispatch(request(DOMAIN, "/", "HTTP/1.1"), failing);
 
             assertInstanceOf(GatewayDispatcher.BadGateway.class, result, strategy.name());
-            assertEquals(3, sent.stream().map(GatewayDispatcher.Outbound::gatewayUrl).distinct().count(), strategy.name());
+            assertEquals(3, sent.stream().map(GatewayDispatcher.Outbound::host).distinct().count(), strategy.name());
         }
     }
 
@@ -466,7 +466,7 @@ class GatewayDispatcherTest {
         var result = dispatcher(mapped(DOMAIN, EAST)).route(request(DOMAIN, "/cart", "HTTP/1.1"));
 
         var outbound = assertInstanceOf(GatewayDispatcher.Answered.class, result).response();
-        assertEquals(new GatewayDispatcher.Outbound(EAST, EAST_HOST, 443, true, "/v1/cart", EAST_HOST, null,
+        assertEquals(new GatewayDispatcher.Outbound(EAST_HOST, 443, true, "/v1/cart", null,
                 GatewayDispatcher.Protocol.HTTP_1), outbound);
     }
 }

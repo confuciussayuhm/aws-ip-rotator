@@ -79,9 +79,11 @@ final class GatewayDispatcher {
         }
     }
 
-    /** The client's request, rewritten for one gateway. originalHost is null unless X-Original-Host is to be added. */
-    record Outbound(String gatewayUrl, String host, int port, boolean https, String path, String hostHeader,
-                    String originalHost, Protocol protocol) {}
+    /**
+     * The client's request, rewritten for one gateway: sent to host, which is also its Host header. originalHost is null
+     * unless X-Original-Host is to be added.
+     */
+    record Outbound(String host, int port, boolean https, String path, String originalHost, Protocol protocol) {}
 
     sealed interface Result<R> permits PassThrough, Answered, BadGateway {}
 
@@ -187,7 +189,7 @@ final class GatewayDispatcher {
                   Strategy: %s""",
                 request.secure() ? "https" : "http", request.host(), request.path(),
                 outbound.https() ? "https" : "http", outbound.host(), outbound.path(),
-                request.host(), outbound.hostHeader(), outbound.host(), versionLabel(request.httpVersion()), strategy);
+                request.host(), outbound.host(), outbound.host(), versionLabel(request.httpVersion()), strategy);
     }
 
     /** The client's HTTP version as the rotator uses it upstream: HTTP/2, HTTP/1.0, or HTTP/1.1 for anything else. */
@@ -260,7 +262,7 @@ final class GatewayDispatcher {
         int port = gateway.getPort() != -1 ? gateway.getPort() : https ? 443 : 80;
         String stagePath = gateway.getRawPath().endsWith("/") ? gateway.getRawPath() : gateway.getRawPath() + "/";
         String path = request.path().startsWith("/") ? request.path().substring(1) : request.path();
-        return new Outbound(gatewayUrl, gateway.getHost(), port, https, stagePath + path, gateway.getHost(),
+        return new Outbound(gateway.getHost(), port, https, stagePath + path,
                 settings.preserveOriginalHost() ? request.host() : null, Protocol.of(request.httpVersion()));
     }
 }
