@@ -27,11 +27,11 @@ class GatewayCreationTest {
     private final Map<String, List<String>> pagesByRegion = new ConcurrentHashMap<>();
     private final List<String> reads = Collections.synchronizedList(new ArrayList<>());
     private final List<String> creates = Collections.synchronizedList(new ArrayList<>());
-    private final AtomicReference<List<GatewayCreation.Created>> mapped = new AtomicReference<>();
+    private final AtomicReference<List<GatewayCreation.DeployedGateway>> mapped = new AtomicReference<>();
     private final Map<String, String> stageUrls = new ConcurrentHashMap<>();
     private GatewayCreation.Creator creator = (t, r, s) -> {
         creates.add(r + ":" + s);
-        return new GatewayCreation.Created(r, "id" + r.replace("-", ""), "https://x.execute-api." + r + ".amazonaws.com/" + s + "/");
+        return new GatewayCreation.DeployedGateway(r, "id" + r.replace("-", ""), "https://x.execute-api." + r + ".amazonaws.com/" + s + "/");
     };
     private boolean mappingAllowed = true;
 
@@ -155,8 +155,8 @@ class GatewayCreationTest {
         pagesByRegion.put(US, List.of(page(US, "COMPLETE", null, "abc123=MATCH")));
         stageUrls.put(US + "/abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/");
         var out = create(true, US, EU);
-        assertEquals(List.of(new GatewayCreation.Created(US, "abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/"),
-                new GatewayCreation.Created(EU, "ideuwest1", "https://x.execute-api.eu-west-1.amazonaws.com/v1/")), mapped.get());
+        assertEquals(List.of(new GatewayCreation.DeployedGateway(US, "abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/"),
+                new GatewayCreation.DeployedGateway(EU, "ideuwest1", "https://x.execute-api.eu-west-1.amazonaws.com/v1/")), mapped.get());
         assertEquals(2, out.getAsJsonObject("mapping").get("added").getAsInt());
         assertFalse(result(out, 0).has("proxyUrl"), "An EXISTS result keeps its shape");
     }

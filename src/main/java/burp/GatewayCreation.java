@@ -49,12 +49,12 @@ final class GatewayCreation {
     }
 
     /** A gateway for the target's mapping: created by this job, or already there and reached through its deployed stage. */
-    record Created(String region, String apiId, String proxyUrl) {}
+    record DeployedGateway(String region, String apiId, String proxyUrl) {}
     interface Pages { String read(String region, String position, String target); }
     /** The proxy URL of a REST API's deployed stage, in the form a created gateway reports; null when it has none. */
     interface Stages { String proxyUrl(String region, String apiId); }
-    interface Creator { Created create(String targetUrl, String region, String stageName) throws Exception; }
-    interface Mapper { JsonObject add(String targetUrl, List<Created> gateways, BooleanSupplier active); }
+    interface Creator { DeployedGateway create(String targetUrl, String region, String stageName) throws Exception; }
+    interface Mapper { JsonObject add(String targetUrl, List<DeployedGateway> gateways, BooleanSupplier active); }
 
     enum Check { NO_MATCH, MATCH, UNKNOWN }
     record Lookup(Check check, List<String> apiIds) {}
@@ -115,7 +115,7 @@ final class GatewayCreation {
     }
 
     private void run(ProgressJob job, Draft draft, boolean addToMapping, BooleanSupplier active) {
-        Created[] mappable = new Created[job.size()];
+        DeployedGateway[] mappable = new DeployedGateway[job.size()];
         List<Runnable> tasks = new ArrayList<>();
         for (int i = 0; i < job.size(); i++) {
             int index = i;
@@ -131,15 +131,15 @@ final class GatewayCreation {
             });
         }
         ProgressJob.runAll(tasks, MAX_PARALLEL, "rotator-mcp-create-region");
-        List<Created> gateways = new ArrayList<>();
-        for (Created c : mappable) {
+        List<DeployedGateway> gateways = new ArrayList<>();
+        for (DeployedGateway c : mappable) {
             if (c != null) gateways.add(c);
         }
         if (addToMapping && !gateways.isEmpty()) job.trailer("mapping", addToMapping(draft.targetUrl(), gateways, active));
     }
 
     /** mappable: the region's gateway to add to the mapping, if there is one. */
-    private record Outcome(JsonObject json, Created mappable) {}
+    private record Outcome(JsonObject json, DeployedGateway mappable) {}
 
     private Outcome createIn(Draft draft, JsonObject r, boolean addToMapping, BooleanSupplier active, Consumer<String> phase) {
         String region = r.get("region").getAsString();
@@ -160,7 +160,7 @@ final class GatewayCreation {
         if (!active.getAsBoolean()) return failed(r, "SessionChanged");
         phase.accept("CREATING");
         try {
-            Created c = creator.create(draft.targetUrl(), region, draft.stageName());
+            DeployedGateway c = creator.create(draft.targetUrl(), region, draft.stageName());
             r.addProperty("status", "CREATED");
             r.addProperty("apiId", c.apiId());
             r.addProperty("proxyUrl", c.proxyUrl());
@@ -174,12 +174,12 @@ final class GatewayCreation {
     }
 
     // The first of the region's existing gateways that has a deployed stage; one per region, so a rerun picks the same one.
-    private Created deployed(String region, List<String> apiIds, BooleanSupplier active) {
+    private DeployedGateway deployed(String region, List<String> apiIds, BooleanSupplier active) {
         for (String apiId : apiIds) {
             if (!active.getAsBoolean()) return null;
             try {
                 String proxyUrl = stages.proxyUrl(region, apiId);
-                if (proxyUrl != null) return new Created(region, apiId, proxyUrl);
+                if (proxyUrl != null) return new DeployedGateway(region, apiId, proxyUrl);
             } catch (RuntimeException e) {
                 // Stages that cannot be read count as none: that gateway stays out of the mapping.
             }
@@ -187,7 +187,7 @@ final class GatewayCreation {
         return null;
     }
 
-    private JsonObject addToMapping(String targetUrl, List<Created> created, BooleanSupplier active) {
+    private JsonObject addToMapping(String targetUrl, List<DeployedGateway> created, BooleanSupplier active) {
         JsonObject failure = new JsonObject();
         if (!mappingAllowed.getAsBoolean()) {
             failure.addProperty("error", "MappingAccessDisabled");

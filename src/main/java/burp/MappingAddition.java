@@ -31,14 +31,14 @@ final class MappingAddition {
      * A missing mapping is created, enabled. A gateway whose URL the mapping already holds is not added again, so
      * added counts only new gateways and gatewayCount what the mapping holds. The master switch is only read.
      */
-    static Result add(Map<String, DomainConfig> domains, String targetUrl, List<GatewayCreation.Created> gateways,
+    static Result add(Map<String, DomainConfig> domains, String targetUrl, List<GatewayCreation.DeployedGateway> gateways,
             boolean masterEnabled) {
         String host = URI.create(targetUrl).getHost();
         var existing = DomainConfig.find(domains, host);
         String key = existing != null ? existing.getKey() : host.toLowerCase(Locale.ROOT);
         DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
         int before = dc.getGatewayCount();
-        for (GatewayCreation.Created g : gateways) {
+        for (GatewayCreation.DeployedGateway g : gateways) {
             dc.addGateway(new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()));
         }
         int count = dc.getGatewayCount();

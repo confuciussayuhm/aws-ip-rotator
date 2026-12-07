@@ -172,7 +172,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         gatewayAdmin.enable(inventory, cleanup, creation);
     }
 
-    private GatewayCreation.Created createForMcp(AwsIpRotatorManager manager, String target, String region, String stage) throws Exception {
+    private GatewayCreation.DeployedGateway createForMcp(AwsIpRotatorManager manager, String target, String region, String stage) throws Exception {
         long started = System.nanoTime();
         try {
             var g = manager.createGatewayInRegionOrThrow(target, region, stage);
@@ -183,7 +183,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     gatewaysTableModel.addRow(new Object[]{g.apiId, g.name, g.targetUrl, g.proxyUrl, g.region, g.createdDate.toString()});
                 }
             });
-            return new GatewayCreation.Created(g.region, g.apiId, g.proxyUrl);
+            return new GatewayCreation.DeployedGateway(g.region, g.apiId, g.proxyUrl);
         } catch (Exception e) {
             logging.logToError("MCP creation failed in " + region + " for " + target + ": " + e.getMessage());
             throw e;
@@ -192,7 +192,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
     // Gateways the creation job made or found for the target, each with its deployed stage URL.
     private com.google.gson.JsonObject addToMapping(AwsIpRotatorManager manager, String target,
-            List<GatewayCreation.Created> gateways, java.util.function.BooleanSupplier active) {
+            List<GatewayCreation.DeployedGateway> gateways, java.util.function.BooleanSupplier active) {
         return UiCall.run(() -> {
             if (unloaded || awsManager != manager || !active.getAsBoolean()) throw new IllegalStateException("Session changed.");
             var added = MappingAddition.add(config.domainConfigs, target, gateways, config.enabled);

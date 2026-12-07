@@ -155,7 +155,7 @@ class ExistingGatewayMappingTest {
             creates.add(r);
             String id = "new" + r.replace("-", "");
             existing(r, id, s);
-            return new GatewayCreation.Created(r, id, "https://" + id + ".execute-api." + r + ".amazonaws.com/" + s + "/");
+            return new GatewayCreation.DeployedGateway(r, id, "https://" + id + ".execute-api." + r + ".amazonaws.com/" + s + "/");
         }, (t, gateways, active) -> MappingAddition.add(domains, t, gateways, master).toJson(), () -> true);
         return JsonParser.parseString(creation.create(TARGET, "v1", regions, addToMapping, () -> true)).getAsJsonObject();
     }
