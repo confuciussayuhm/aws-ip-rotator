@@ -1919,10 +1919,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             URL url = new URL(targetUrl);
             String domain = url.getHost();
 
-            // Remove trailing slash from proxyUrl if present
-            if (proxyUrl.endsWith("/")) {
-                proxyUrl = proxyUrl.substring(0, proxyUrl.length() - 1);
-            }
+            proxyUrl = GatewayConfig.mappingUrl(proxyUrl);
 
             // Extract region from proxy URL
             String region = extractRegionFromUrl(proxyUrl);
@@ -2257,10 +2254,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                         // Add each gateway to domain config
                         for (AwsIpRotatorManager.AwsIpRotatorGateway gw : gateways) {
-                            String proxyUrl = gw.proxyUrl;
-                            if (proxyUrl.endsWith("/")) {
-                                proxyUrl = proxyUrl.substring(0, proxyUrl.length() - 1);
-                            }
+                            String proxyUrl = GatewayConfig.mappingUrl(gw.proxyUrl);
                             String region = extractRegionFromUrl(proxyUrl);
                             GatewayConfig gc = new GatewayConfig(proxyUrl, region);
                             dc.addGateway(gc);

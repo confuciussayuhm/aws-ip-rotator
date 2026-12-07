@@ -22,8 +22,7 @@ final class MappingAddition {
         DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
         int before = dc.getGatewayCount();
         for (GatewayCreation.Created g : gateways) {
-            String proxyUrl = g.proxyUrl().endsWith("/") ? g.proxyUrl().substring(0, g.proxyUrl().length() - 1) : g.proxyUrl();
-            dc.addGateway(new GatewayConfig(proxyUrl, g.region()));
+            dc.addGateway(new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()));
         }
         var m = new JsonObject();
         m.addProperty("domain", key);

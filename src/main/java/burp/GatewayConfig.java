@@ -31,6 +31,11 @@ public class GatewayConfig {
         return base + (requestPath.startsWith("/") ? requestPath.substring(1) : requestPath);
     }
 
+    /** The gateway URL a mapping keeps for a gateway's proxy URL (its stage URL, as AWS reports it): no trailing slash. */
+    static String mappingUrl(String proxyUrl) {
+        return proxyUrl.endsWith("/") ? proxyUrl.substring(0, proxyUrl.length() - 1) : proxyUrl;
+    }
+
     private final String gatewayUrl;
     private final String region;
     private final int weight;
