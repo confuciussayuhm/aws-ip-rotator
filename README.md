@@ -37,7 +37,9 @@ Inspired by [fireprox](https://github.com/ustayready/fireprox) by [@ustayready](
 
 1. **Java 17+**
 2. **Maven** (build from source)
-3. **Burp Suite** Professional or Community, **2026.4 or later** (see [How rotated requests are sent](#how-rotated-requests-are-sent))
+3. **Burp Suite** Professional or Community, **2026.4 or later** for the send, retry and 502 described in
+   [How rotated requests are sent](#how-rotated-requests-are-sent). The extension is built against montoya-api 2026.7.
+   It still loads on an older Burp, with less (see the end of that section).
 4. **AWS IAM user** with `apigateway:*` permissions (or scoped GET/POST/PUT/DELETE/PATCH)
 
 ## Building
@@ -176,11 +178,16 @@ The extension sends each rotated request to the gateway itself and answers the c
 - Requests to a rotator gateway itself (the extension's own sends, and gateway tests) are never rotated again, even if
   the gateway's host is added as a domain mapping.
 
-This needs **Burp 2026.4 or later**, the first release that lets an extension answer a request. On an older Burp the
-extension logs a warning at load and hands each rewritten request back to Burp to send, as earlier versions did. Burp
-then picks the upstream HTTP version itself: with its upstream HTTP/2 option on (the default), HTTP/1.1 clients get an
-unreadable `HTTP/2` response from rotated domains, so turn that option off in each project on an older Burp. There
-the extension never sees the outcome, so a failed send is neither retried nor answered with the rotator's 502.
+This needs **Burp 2026.4 or later**, the first release that lets an extension answer a request (the extension is
+built against montoya-api 2026.7). On an older Burp the extension logs a warning at load and hands each rewritten
+request back to Burp to send, as earlier versions did:
+
+- Burp picks the upstream HTTP version itself: with its upstream HTTP/2 option on (the default), HTTP/1.1 clients get
+  an unreadable `HTTP/2` response from rotated domains, so turn that option off in each project on an older Burp.
+- The extension never sees the outcome, so a failed send is neither retried nor answered with the rotator's 502; the
+  client gets whatever Burp makes of the failure, often its own "An unknown error occurred." page.
+- A request whose mapping has no usable gateway is sent to `aws-ip-rotator.invalid`, a name that never resolves, so it
+  never reaches its target un-rotated. Burp answers it with its own error page instead of the 502.
 
 ## Stage Name Security
 
