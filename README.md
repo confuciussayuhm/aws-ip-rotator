@@ -24,6 +24,7 @@ Inspired by [fireprox](https://github.com/ustayready/fireprox) by [@ustayready](
 - Multiple simultaneous target domains, each with independent routing
 - Optional `X-Original-Host` header for debugging
 - Master enable/disable switch for instant kill
+- Each rotated request goes upstream in the client's own HTTP version (see [How rotated requests are sent](#how-rotated-requests-are-sent))
 
 **Context Menu (right-click)**
 - **Send to AWS IP Rotator > Create Gateways** — extract domains from selected requests, bulk-create gateways across regions, and auto-configure domain mappings
@@ -36,7 +37,7 @@ Inspired by [fireprox](https://github.com/ustayready/fireprox) by [@ustayready](
 
 1. **Java 17+**
 2. **Maven** (build from source)
-3. **Burp Suite** Professional or Community
+3. **Burp Suite** Professional or Community, **2026.4 or later** (see [How rotated requests are sent](#how-rotated-requests-are-sent))
 4. **AWS IAM user** with `apigateway:*` permissions (or scoped GET/POST/PUT/DELETE/PATCH)
 
 ## Building
@@ -125,10 +126,34 @@ Send a request to a configured domain. In the extension output log you'll see:
   Original: https://api.example.com/v1/users
   Gateway:  https://abc123.execute-api.us-east-1.amazonaws.com/v1/v1/users
   Host Header: api.example.com -> abc123.execute-api.us-east-1.amazonaws.com
-  Strategy: Round Robin
+  SNI: abc123.execute-api.us-east-1.amazonaws.com (auto-set by Montoya API)
+  HTTP version: HTTP/1.1 (as the client sent it)
+  Strategy: ROUND ROBIN
 ```
 
 The extension rewrites the host, path, Host header, and SNI automatically. Original paths and query parameters are preserved.
+
+## How rotated requests are sent
+
+The extension sends each rotated request to the gateway itself and answers the client with the gateway's response.
+
+- **HTTP version:** the request goes to API Gateway in the HTTP version the client used: HTTP/1.1 (or HTTP/1.0) as
+  HTTP/1.1, HTTP/2 as HTTP/2. Burp's project option *HTTP > HTTP/2 > Default to HTTP/2 if the server supports it* does
+  not change this, so there is no setting to adjust, and HTTP/1.1-only tools (curl `--http1.1`, ffuf, sqlmap, scripted
+  clients) read rotated responses just as browsers do.
+- **No answer:** when the gateway sends no response (connection failure, timeout after 60 seconds, or a gateway URL
+  that cannot be used), the client gets `502 Bad Gateway` with a short plain-text body from AWS IP Rotator, and the
+  cause is logged in **Extensions > AWS IP Rotator > Errors**. The request is never sent un-rotated to the target.
+  Any response from API Gateway, its own errors included, is passed to the client unchanged.
+- **Redirects** from the gateway are passed to the client, not followed.
+- **Where it shows in Burp:** the request to the gateway appears in Logger as a request from Extensions.
+- Requests to a rotator gateway itself (the extension's own sends, and gateway tests) are never rotated again, even if
+  the gateway's host is added as a domain mapping.
+
+This needs **Burp 2026.4 or later**, the first release that lets an extension answer a request. On an older Burp the
+extension logs a warning at load and hands each rewritten request back to Burp to send, as earlier versions did. Burp
+then picks the upstream HTTP version itself: with its upstream HTTP/2 option on (the default), HTTP/1.1 clients get an
+unreadable `HTTP/2` response from rotated domains, so turn that option off in each project on an older Burp.
 
 ## Stage Name Security
 
