@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -151,6 +152,20 @@ class ExistingGatewayMappingTest {
         assertEquals(0, mapping.get("added").getAsInt());
         assertEquals(1, mapping.get("gatewayCount").getAsInt());
         assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    // The fields burp-mcp-server's CreationResult, RegionCreation and CreationMapping accept, and no others.
+    @Test void resultOfARunThatAddsNothingKeepsTheShapeBurpMcpServerChecks() {
+        existing(US, "agw", "v1");
+        existing(US, "bgw", "v1");
+        held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", US);
+
+        var out = create(US);
+
+        assertEquals(Set.of("targetUrl", "stageName", "state", "completed", "total", "elapsedSeconds", "results", "mapping"),
+                out.keySet());
+        assertEquals(Set.of("region", "status", "apiIds"), result(out, 0).keySet());
+        assertEquals(Set.of("domain", "added", "gatewayCount", "enabled", "effective"), out.getAsJsonObject("mapping").keySet());
     }
 
     @Test void mappingThatHoldsAnotherGatewayFromTheRegionGainsNothingThere() {
