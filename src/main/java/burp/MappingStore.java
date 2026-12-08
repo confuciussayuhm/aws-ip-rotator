@@ -1,0 +1,111 @@
+package burp;
+
+import burp.api.montoya.persistence.PersistedObject;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.function.Consumer;
+
+/**
+ * The Domain Mappings: one per host, whatever case the host is written in. A mapping is named by its host in lower
+ * case. Every path that adds, edits, removes or looks up a mapping goes through here.
+ *
+ * Edited on Swing's event thread while Burp's request threads look mappings up, so the store is concurrent.
+ */
+final class MappingStore {
+    private final ConcurrentSkipListMap<String, DomainConfig> mappings = new ConcurrentSkipListMap<>();
+
+    /** The name a host's mapping is kept under. */
+    static String name(String host) {
+        return host.toLowerCase(Locale.ROOT);
+    }
+
+    /** The host's mapping, or null when there is none. */
+    DomainConfig find(String host) {
+        return host == null ? null : mappings.get(name(host));
+    }
+
+    /** The host's mapping, made (enabled, with no gateway) when there is none. */
+    DomainConfig ensure(String host) {
+        return mappings.computeIfAbsent(name(host), DomainConfig::new);
+    }
+
+    /**
+     * The one way a gateway enters a mapping, from every path: the Add Gateway dialog, Use Selected, mass setup, MCP
+     * creation and a project being loaded. Makes the host's mapping when there is none. False when the mapping
+     * already holds the gateway's URL.
+     */
+    boolean addGateway(String host, GatewayConfig gateway) {
+        return ensure(host).addGateway(gateway);
+    }
+
+    /** Every mapping, ordered by name. */
+    Collection<DomainConfig> all() {
+        return Collections.unmodifiableCollection(mappings.values());
+    }
+
+    /**
+     * Replaces the mappings with those the project holds. Mappings saved under hosts that differ only in case, as
+     * earlier versions could save them, load as one mapping under the lowercase host: it holds the gateways of each,
+     * once, it is enabled if any of them was, and it keeps the rotation strategy of the one saved first. Each such
+     * merge is logged.
+     */
+    void load(PersistedObject project, Consumer<String> log) {
+        mappings.clear();
+        Map<String, List<String>> savedAs = new LinkedHashMap<>();
+        for (PersistedObject saved : children(project, "domain_")) {
+            String host = saved.getString("domain");
+            if (host == null) continue;
+            List<String> spellings = savedAs.computeIfAbsent(name(host), n -> new ArrayList<>());
+            boolean first = spellings.isEmpty();
+            spellings.add(host);
+            DomainConfig mapping = ensure(host);
+            boolean enabled = MappingPreference.read(saved);
+            mapping.setEnabled(first ? enabled : mapping.isEnabled() || enabled);
+            String strategy = saved.getString("strategy");
+            if (first && strategy != null) {
+                try {
+                    mapping.setStrategy(DomainConfig.RotationStrategy.valueOf(strategy));
+                } catch (IllegalArgumentException e) {
+                    // An unknown strategy leaves the default.
+                }
+            }
+            for (PersistedObject gateway : children(saved, "gateway_")) {
+                String url = gateway.getString("url");
+                String region = gateway.getString("region");
+                Integer weight = gateway.getInteger("weight");
+                if (url != null && region != null) addGateway(host, new GatewayConfig(url, region, weight != null ? weight : 100));
+            }
+        }
+        savedAs.forEach((name, spellings) -> {
+            if (spellings.size() > 1) {
+                log.accept("Merged the domain mappings " + String.join(", ", spellings) + " into " + name
+                        + ": a host has one mapping whatever its case");
+            }
+        });
+    }
+
+    /** The child objects whose keys start with prefix, in the order of the index that follows it. */
+    private static List<PersistedObject> children(PersistedObject parent, String prefix) {
+        return parent.childObjectKeys().stream()
+                .filter(key -> key.startsWith(prefix))
+                .sorted(Comparator.<String>comparingLong(key -> index(key.substring(prefix.length())))
+                        .thenComparing(Comparator.naturalOrder()))
+                .map(parent::getChildObject)
+                .toList();
+    }
+
+    private static long index(String suffix) {
+        try {
+            return Long.parseLong(suffix);
+        } catch (NumberFormatException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+}

@@ -1,0 +1,66 @@
+package burp;
+
+import burp.api.montoya.persistence.PersistedObject;
+import org.junit.jupiter.api.Test;
+import java.util.ArrayList;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
+
+class MappingStoreTest {
+    private static final String EAST = "https://abc123defg.execute-api.us-east-1.amazonaws.com/v1";
+    private static final String WEST = "https://xyz789hijk.execute-api.eu-west-1.amazonaws.com/v1";
+    private static final String THIRD = "https://lmn456opqr.execute-api.ap-south-1.amazonaws.com/v1";
+
+    private final MappingStore mappings = new MappingStore();
+
+    @Test void aGatewayAddedUnderAHostInAnotherCaseJoinsTheHostsMapping() {
+        mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
+        mappings.addGateway("API.Example.com", new GatewayConfig(WEST, "eu-west-1"));
+
+        assertEquals(1, mappings.all().size());
+        DomainConfig mapping = mappings.find("Api.EXAMPLE.com");
+        assertEquals("api.example.com", mapping.getDomain());
+        assertEquals(2, mapping.getGatewayCount());
+    }
+
+    @Test void aProjectHoldingAHostInSeveralCasesLoadsOneMappingUnderTheLowercaseHost() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("API.example.com", false, EAST));
+        project.setChildObject("domain_1", saved("Api.Example.com", true, EAST, WEST));
+        project.setChildObject("domain_2", saved("api.example.com", false, WEST, THIRD));
+        project.setChildObject("domain_3", saved("Paused.example", false, EAST));
+        project.setChildObject("domain_4", saved("paused.example", false, WEST));
+        project.setChildObject("domain_5", saved("other.example", true, EAST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "other.example", "paused.example"), names());
+        DomainConfig merged = mappings.find("api.example.com");
+        assertEquals(List.of(EAST, WEST, THIRD), urls(merged));
+        assertTrue(merged.isEnabled());
+        assertFalse(mappings.find("paused.example").isEnabled());
+        assertEquals(List.of(
+                "Merged the domain mappings API.example.com, Api.Example.com, api.example.com into api.example.com: a host has one mapping whatever its case",
+                "Merged the domain mappings Paused.example, paused.example into paused.example: a host has one mapping whatever its case"), log);
+    }
+
+    private List<String> names() { return mappings.all().stream().map(DomainConfig::getDomain).toList(); }
+    private static List<String> urls(DomainConfig mapping) { return mapping.getGateways().stream().map(GatewayConfig::getGatewayUrl).toList(); }
+
+    /** A mapping as a project saved it, its gateways all in us-east-1 with the default weight. */
+    private static PersistedObject saved(String host, boolean enabled, String... gatewayUrls) {
+        var mapping = ProjectData.object();
+        mapping.setString("domain", host);
+        mapping.setString("strategy", DomainConfig.RotationStrategy.ROUND_ROBIN.name());
+        mapping.setBoolean("enabled", enabled);
+        for (int i = 0; i < gatewayUrls.length; i++) {
+            var gateway = ProjectData.object();
+            gateway.setString("url", gatewayUrls[i]);
+            gateway.setString("region", "us-east-1");
+            gateway.setInteger("weight", 100);
+            mapping.setChildObject("gateway_" + i, gateway);
+        }
+        return mapping;
+    }
+}

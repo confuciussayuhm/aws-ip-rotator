@@ -71,8 +71,9 @@ public class DomainConfig {
         return new ArrayList<>(gateways);
     }
 
-    public void addGateway(GatewayConfig gateway) {
-        gateways.addIfAbsent(gateway);
+    /** False when the mapping already holds the gateway's URL. Outside tests, gateways come in through MappingStore. */
+    public boolean addGateway(GatewayConfig gateway) {
+        return gateways.addIfAbsent(gateway);
     }
 
     public void removeGateway(GatewayConfig gateway) {
