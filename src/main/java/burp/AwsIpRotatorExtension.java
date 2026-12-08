@@ -70,6 +70,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private DefaultTableModel gatewaysTableModel;
     private MappingTableModel mappingsTableModel;
     private Runnable refreshMappingDetails = () -> { };
+    private MappingUpdates mappingUpdates;
     private JButton refreshButton;
     private JButton deleteButton;
 
@@ -84,6 +85,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Load persisted domain mappings from Burp project
         loadDomainMappings();
+        // The table and the details pane exist once the UI is built, before AWS can report a change.
+        mappingUpdates = new MappingUpdates(config.mappings, () -> config.enabled, mapping -> mappingsTableModel.show(mapping),
+                () -> {
+                    saveDomainMappings();
+                    refreshMappingDetails.run();
+                }, logging::logToOutput);
 
         // The AWS Configuration settings and MCP opt-ins this project saved; the tabs fill from them as they are built.
         settings = new ProjectSettings(api.persistence().extensionData(), PersistedObject::persistedObject);
@@ -235,23 +242,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
         });
     }
 
-    // Runs after AWS accepted the deletion, for Delete Gateway in the AWS Gateways table and for delete_aws_gateways:
-    // a mapping must not keep routing to an API that no longer exists.
+    // Runs after AWS accepted the deletion, for Delete Gateway in the AWS Gateways table and for delete_aws_gateways.
     private com.google.gson.JsonArray removeFromMappings(GatewayCleanup.Resource resource) {
-        return UiCall.run(() -> {
-            var changed = new com.google.gson.JsonArray();
-            for (MappingRemoval.Result m : MappingRemoval.remove(config.mappings, resource, config.enabled)) {
-                DomainConfig mapping = config.mappings.find(m.domain());
-                if (mapping != null) mappingsTableModel.show(mapping);
-                logging.logToOutput("Removed deleted REST API " + resource.id() + " in " + resource.region() + " from mapping " + m.domain());
-                changed.add(m.toJson());
-            }
-            if (!changed.isEmpty()) {
-                saveDomainMappings();
-                refreshMappingDetails.run();
-            }
-            return changed;
-        });
+        return UiCall.run(() -> mappingUpdates.deleted(resource));
     }
 
     // Runs on the event thread for the gateways a refresh of the AWS Gateways table read: the first time the rotator

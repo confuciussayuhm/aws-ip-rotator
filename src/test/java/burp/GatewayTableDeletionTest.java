@@ -1,5 +1,6 @@
 package burp;
 
+import burp.api.montoya.persistence.PersistedObject;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -11,11 +12,19 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Delete Gateway in the AWS Gateways table, for one selected row or several, against a stubbed AWS account. */
+/**
+ * Delete Gateway in the AWS Gateways table, for one selected row or several, against a stubbed AWS account: the Domain
+ * Mappings table and the project file both lose each gateway AWS deleted.
+ */
 class GatewayTableDeletionTest {
     private static final String US = "us-east-1", EU = "eu-west-1";
 
     private final MappingStore domains = new MappingStore();
+    private final MappingTableModel table = new MappingTableModel(domains, (mapping, enabled) -> {});
+    private final PersistedObject project = ProjectData.object();
+    private final List<String> log = Collections.synchronizedList(new ArrayList<>());
+    private final MappingUpdates updates = new MappingUpdates(domains, () -> true, table::show,
+            () -> domains.save(project, ProjectData::object), log::add);
     private final Map<String, Exception> refusals = new ConcurrentHashMap<>();
     private final List<String> deletedInAws = Collections.synchronizedList(new ArrayList<>());
     private final List<String> rowsRemoved = Collections.synchronizedList(new ArrayList<>());
@@ -27,7 +36,10 @@ class GatewayTableDeletionTest {
             },
             gateway -> {
                 if (gateway.id().equals(unmapFailsFor)) throw new IllegalStateException("Burp UI operation interrupted.");
-                MappingRemoval.remove(domains, gateway, true);
+                // The extension makes this call on the event thread, one deletion at a time.
+                synchronized (updates) {
+                    updates.deleted(gateway);
+                }
             },
             gateway -> rowsRemoved.add(gateway.id()));
 
@@ -41,6 +53,10 @@ class GatewayTableDeletionTest {
         assertEquals(List.of("east1"), deletedInAws);
         assertEquals(List.of(stageUrl("west1", EU)), mappedUrls("alpha.example"));
         assertEquals(List.of(), mappedUrls("zulu.example"));
+        assertEquals(Map.of("alpha.example", 1, "zulu.example", 0), tableCounts());
+        assertEquals(Map.of("alpha.example", List.of(stageUrl("west1", EU)), "zulu.example", List.of()), savedUrls());
+        assertEquals(Set.of("Removed deleted REST API east1 in us-east-1 from mapping alpha.example",
+                "Removed deleted REST API east1 in us-east-1 from mapping zulu.example"), Set.copyOf(log));
     }
 
     @Test void deletingSeveralGatewaysUnmapsEachOneAwsAcceptedAndLeavesTheRefusedOneMapped() {
@@ -56,6 +72,9 @@ class GatewayTableDeletionTest {
         assertEquals(Set.of("east1", "east2"), Set.copyOf(rowsRemoved));
         assertEquals(List.of(stageUrl("west1", EU)), mappedUrls("alpha.example"));
         assertEquals(List.of(stageUrl("west1", EU)), mappedUrls("zulu.example"));
+        assertEquals(Map.of("alpha.example", 1, "zulu.example", 1), tableCounts());
+        assertEquals(Map.of("alpha.example", List.of(stageUrl("west1", EU)), "zulu.example", List.of(stageUrl("west1", EU))),
+                savedUrls());
     }
 
     @Test void aGatewayDeletedInAwsWhoseMappingsCouldNotBeUpdatedIsReportedAndTheOthersStillProceed() {
@@ -68,6 +87,8 @@ class GatewayTableDeletionTest {
                 + "could not be updated (Burp UI operation interrupted.); remove it from them by hand"), failures);
         assertEquals(Set.of("east1", "west1"), Set.copyOf(rowsRemoved));
         assertEquals(List.of(stageUrl("east1", US)), mappedUrls("alpha.example"));
+        assertEquals(Map.of("alpha.example", 1), tableCounts());
+        assertEquals(Map.of("alpha.example", List.of(stageUrl("east1", US))), savedUrls());
     }
 
     private static String stageUrl(String apiId, String region) {
@@ -82,12 +103,31 @@ class GatewayTableDeletionTest {
         return new GatewayConfig(stageUrl(apiId, region), region);
     }
 
+    /** A mapping the Domain Mappings table shows and the project saved before the deletion. */
     private void map(String domain, GatewayConfig... gateways) {
         domains.ensure(domain);
         for (GatewayConfig g : gateways) domains.addGateway(domain, g);
+        table.show(domains.find(domain));
+        domains.save(project, ProjectData::object);
     }
 
     private List<String> mappedUrls(String domain) {
         return domains.find(domain).getGateways().stream().map(GatewayConfig::getGatewayUrl).toList();
+    }
+
+    /** The Gateways column of the Domain Mappings table, by domain. */
+    private Map<String, Integer> tableCounts() {
+        var counts = new java.util.HashMap<String, Integer>();
+        for (int row = 0; row < table.getRowCount(); row++) counts.put((String) table.getValueAt(row, 0), (Integer) table.getValueAt(row, 1));
+        return counts;
+    }
+
+    /** The mappings a restart loads from the project file, as each one's gateway URLs. */
+    private Map<String, List<String>> savedUrls() {
+        var reloaded = new MappingStore();
+        reloaded.load(project, line -> {});
+        var urls = new java.util.HashMap<String, List<String>>();
+        for (DomainConfig m : reloaded.all()) urls.put(m.getDomain(), m.getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
+        return urls;
     }
 }
