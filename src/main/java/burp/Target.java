@@ -30,4 +30,9 @@ record Target(String scheme, String host, int port, String rawPath) {
         int port = server.getPort() == -1 ? defaultPort : server.getPort();
         return new Target(protocol, host.toLowerCase(Locale.ROOT), port, uri.getRawPath());
     }
+
+    /** The REST API name this extension gives a gateway for this target: aws_ip_rotator_ and the host with dots as underscores. */
+    String gatewayName() {
+        return "aws_ip_rotator_" + host.replace('.', '_');
+    }
 }

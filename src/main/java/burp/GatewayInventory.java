@@ -227,7 +227,7 @@ public final class GatewayInventory {
             }
         }
         Target filter = target;
-        Predicate<String> named = target == null ? name -> true : AwsIpRotatorManager.gatewayName(targetUrl)::equalsIgnoreCase;
+        Predicate<String> named = target == null ? name -> true : target.gatewayName()::equalsIgnoreCase;
         long deadline = System.nanoTime() + budget.toNanos();
         ExecutorService pool = Executors.newFixedThreadPool(Math.min(MAX_PARALLEL_REGIONS, scan.size()), r -> {
             Thread t = new Thread(r, "rotator-mcp-scan");
