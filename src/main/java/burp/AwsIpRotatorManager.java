@@ -32,11 +32,12 @@ public class AwsIpRotatorManager {
     private Region region;
     private String lastError;
 
-    public GatewayInventory inventory() {
+    /** An inventory of this connection's account, which tells targetReads each gateway target it reads. */
+    public GatewayInventory inventory(GatewayInventory.TargetReads targetReads) {
         ApiGatewayClient initialized = client;
         if (initialized == null) throw new IllegalStateException("AWS client not initialized");
         var config = initialized.serviceClientConfiguration();
-        return new GatewayInventory(config.region(), config.credentialsProvider());
+        return new GatewayInventory(config.region(), config.credentialsProvider(), targetReads);
     }
 
     RegionalGatewayCleanup cleanupBackend() {

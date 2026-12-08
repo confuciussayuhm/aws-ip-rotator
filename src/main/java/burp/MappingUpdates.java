@@ -1,13 +1,14 @@
 package burp;
 
 import com.google.gson.JsonArray;
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * What the domain mappings do when AWS tells the rotator a gateway is gone: it comes out of every mapping that held
- * it, each changed mapping shows its new gateway count, a log line names each change, and the mappings are saved with
- * the project. Call it on the event thread, the one thread that edits mappings.
+ * What the domain mappings do when AWS tells the rotator a gateway is gone, or was made for a path: it comes out of
+ * every mapping that held it, each changed mapping shows its new gateway count, a log line names each change, and the
+ * mappings are saved with the project. Call it on the event thread, the one thread that edits mappings.
  */
 final class MappingUpdates {
     private final MappingStore mappings;
@@ -43,5 +44,18 @@ final class MappingUpdates {
         }
         if (!changed.isEmpty()) save.run();
         return changed;
+    }
+
+    /**
+     * After the rotator read api's target from AWS, by any route: a gateway made for a path of its host leaves every
+     * mapping that held it, with one log line per mapping naming the gateway and its path. A saved project can hold one
+     * from before the store refused them, and a saved gateway has no target until the rotator reads it.
+     */
+    void targetRead(GatewayCleanup.Resource api, String targetUrl) {
+        List<String> lines = MappingRemoval.removeMadeForAPath(mappings, api, targetUrl);
+        if (lines.isEmpty()) return;
+        lines.forEach(log);
+        mappings.all().forEach(show);
+        save.run();
     }
 }

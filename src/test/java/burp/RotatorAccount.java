@@ -41,7 +41,12 @@ final class RotatorAccount {
 
     /** An inventory of this account; it never reads V2 APIs. */
     GatewayInventory inventory() {
-        return new GatewayInventory(Region.US_EAST_1, r -> new Client(r.id()), r -> fail("V2 is never read"));
+        return inventory((api, targetUrl) -> {});
+    }
+
+    /** An inventory of this account that tells reads each target it reads. */
+    GatewayInventory inventory(GatewayInventory.TargetReads reads) {
+        return new GatewayInventory(Region.US_EAST_1, r -> new Client(r.id()), r -> fail("V2 is never read"), reads);
     }
 
     private final class Client implements ApiGatewayClient {

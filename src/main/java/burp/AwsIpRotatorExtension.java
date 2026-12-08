@@ -191,7 +191,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         if (!unloaded && awsManager == manager) removeGatewayRow(r.region(), r.id());
                     });
                 });
-        var inventory = manager.inventory();
+        var inventory = manager.inventory(this::targetRead);
         var creation = new GatewayCreation(
                 (region, position, target) -> {
                     long started = System.nanoTime();
@@ -247,22 +247,13 @@ public class AwsIpRotatorExtension implements BurpExtension {
         return UiCall.run(() -> mappingUpdates.deleted(resource));
     }
 
-    // Runs on the event thread for the gateways a refresh of the AWS Gateways table read: the first time the rotator
-    // learns the target of a gateway a saved project mapped, which may have been made for a path of its host.
-    private void unmapPathGateways(List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways) {
-        boolean changed = false;
-        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : gateways) {
-            var api = new GatewayCleanup.Resource(gateway.region, gateway.apiId);
-            for (String line : MappingRemoval.removeMadeForAPath(config.mappings, api, gateway.targetUrl)) {
-                logging.logToOutput(line);
-                changed = true;
-            }
-        }
-        if (changed) {
-            for (DomainConfig mapping : config.mappings.all()) mappingsTableModel.show(mapping);
-            saveDomainMappings();
-            refreshMappingDetails.run();
-        }
+    // Any thread: the rotator read a gateway's target from AWS, in a refresh of the AWS Gateways table, an MCP listing,
+    // the check before MCP creation or Add Gateway. It is the first time the rotator learns the target of a gateway a
+    // saved project mapped, which may have been made for a path of its host.
+    private void targetRead(GatewayCleanup.Resource api, String targetUrl) {
+        SwingUtilities.invokeLater(() -> {
+            if (!unloaded) mappingUpdates.targetRead(api, targetUrl);
+        });
     }
 
     /**
@@ -586,7 +577,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             if (row >= 0) {
                 String domain = (String) mappingsTableModel.getValueAt(row, 0);
                 DomainConfig dc = config.mappings.find(domain);
-                addGatewayToDomain(dc, domainsTable, row, gatewayListModel);
+                if (dc != null) addGatewayToDomain(dc.getDomain());
             } else {
                 JOptionPane.showMessageDialog(mainPanel,
                     "Please select a domain first",
@@ -659,37 +650,69 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
-     * Add a gateway to a domain
+     * Add Gateway in the Domain Mappings tab. While connected to AWS, the target of an execute-api stage URL is read from
+     * AWS first, off the event thread, so the store refuses a gateway made for a path of its host. Any other URL, or one
+     * added while not connected, goes in unchecked; if it was made for a path, it leaves the mapping the first time the
+     * rotator reads its target.
      */
-    private void addGatewayToDomain(DomainConfig dc, JTable domainsTable, int row,
-                                    DefaultListModel<String> gatewayListModel) {
+    private void addGatewayToDomain(String domain) {
         String gatewayUrl = JOptionPane.showInputDialog(mainPanel,
             "Enter AWS IP Rotator Gateway URL:",
             "Add Gateway",
             JOptionPane.PLAIN_MESSAGE);
+        if (gatewayUrl == null || gatewayUrl.trim().isEmpty()) return;
+        String url = gatewayUrl.trim();
 
-        if (gatewayUrl != null && !gatewayUrl.trim().isEmpty()) {
-            gatewayUrl = gatewayUrl.trim();
-
-            // Extract region from URL (e.g., us-east-1 from execute-api.us-east-1.amazonaws.com)
-            String region = extractRegionFromUrl(gatewayUrl);
-
-            try {
-                // The store refuses a URL the rotator cannot send to, saying why
-                GatewayConfig gateway = new GatewayConfig(gatewayUrl, region);
-                config.mappings.addGateway(dc.getDomain(), gateway);
-                mappingsTableModel.setValueAt(dc.getGatewayCount(), row, 1);
-                gatewayListModel.addElement(String.format("%s (%s) [weight: %d%%]",
-                    gateway.getGatewayUrl(), gateway.getRegion(), gateway.getWeight()));
-                logging.logToOutput("Added gateway to " + dc.getDomain() + ": " + gatewayUrl + " (region: " + region + ")");
-                saveDomainMappings();
-            } catch (IllegalArgumentException ex) {
-                JOptionPane.showMessageDialog(mainPanel,
-                    ex.getMessage(),
-                    "Invalid Gateway URL",
-                    JOptionPane.ERROR_MESSAGE);
-            }
+        // Extract region from URL (e.g., us-east-1 from execute-api.us-east-1.amazonaws.com)
+        GatewayConfig gateway = new GatewayConfig(url, extractRegionFromUrl(url));
+        AwsIpRotatorManager manager = awsManager;
+        if (manager == null || !gateway.isExecuteApiStage()) {
+            addGatewayToDomain(domain, gateway, null);
+            return;
         }
+        new SwingWorker<Target, Void>() {
+            @Override
+            protected Target doInBackground() {
+                return manager.inventory(AwsIpRotatorExtension.this::targetRead).target(url);
+            }
+
+            @Override
+            protected void done() {
+                if (unloaded) return;
+                Target target = null;
+                try {
+                    target = get();
+                } catch (InterruptedException | java.util.concurrent.ExecutionException e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    logging.logToError("Could not read the target of gateway " + gateway.label() + " from AWS: "
+                            + cause.getMessage() + ". It goes into mapping " + domain + " unchecked; if it was made for "
+                            + "a path, it leaves the mapping the first time the rotator reads its target.");
+                }
+                if (config.mappings.find(domain) == null) {
+                    logging.logToOutput("Did not add gateway " + url + ": the mapping " + domain + " was removed meanwhile.");
+                    return;
+                }
+                addGatewayToDomain(domain, gateway, target);
+            }
+        }.execute();
+    }
+
+    // On the event thread. The store refuses a URL the rotator cannot send to, or a gateway whose target, when known,
+    // has a path, saying why.
+    private void addGatewayToDomain(String domain, GatewayConfig gateway, Target target) {
+        try {
+            config.mappings.addGateway(domain, gateway, target);
+        } catch (IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(mainPanel,
+                ex.getMessage(),
+                "Invalid Gateway URL",
+                JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        logging.logToOutput("Added gateway to " + domain + ": " + gateway.getGatewayUrl() + " (region: " + gateway.getRegion() + ")");
+        mappingsTableModel.show(config.mappings.find(domain));
+        saveDomainMappings();
+        refreshMappingDetails.run();
     }
 
     /**
@@ -1200,8 +1223,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 gateway.region,
                                 gateway.createdDate.toString()
                             });
+                            mappingUpdates.targetRead(new GatewayCleanup.Resource(gateway.region, gateway.apiId),
+                                    gateway.targetUrl);
                         }
-                        unmapPathGateways(gateways);
                     }));
             }
 
