@@ -91,12 +91,12 @@ public final class GatewayInventory {
      * <p>
      * Without targetUrl, a page holds up to 25 APIs of any kind. With targetUrl, a page covers up to 500 REST APIs and
      * keeps only those named as this extension names a gateway for that target ({@link AwsIpRotatorManager#gatewayName})
-     * whose backend is targetUrl. Only those named APIs have their integration read, so a page costs one call per 500
+     * whose backend is targetUrl without its path, the target the rotator makes gateways for. Only those named APIs have their integration read, so a page costs one call per 500
      * APIs plus two per candidate, however many other APIs the account holds. A renamed gateway is not found this way.
      */
     public String list(String region, String kind, String position, String targetUrl) {
         boolean filtered = targetUrl != null && !targetUrl.isEmpty();
-        return list(region, kind, position, filtered ? () -> Target.parseBackend(targetUrl) : null, false);
+        return list(region, kind, position, filtered ? () -> Target.parseBackend(targetUrl).withoutPath() : null, false);
     }
 
     /**
@@ -214,7 +214,8 @@ public final class GatewayInventory {
 
     /**
      * Every rotator gateway in the given regions (default: {@link #rotatorRegions()}), optionally only those for
-     * targetUrl: named as this extension names a gateway for that target, and with targetUrl as backend. Only named
+     * targetUrl: named as this extension names a gateway for that target, and with targetUrl without its path as backend,
+     * the target the rotator makes gateways for. Only named
      * APIs have their backend read, so a region costs one call per 500 APIs plus a few per candidate; a renamed
      * gateway is found only without targetUrl. Regions are read completely and in parallel; regions unfinished after
      * budget report TIMEOUT.
@@ -226,7 +227,7 @@ public final class GatewayInventory {
         }
         Target target = null;
         if (targetUrl != null && !targetUrl.isEmpty()) {
-            target = Target.parseBackend(targetUrl);
+            target = Target.parseBackend(targetUrl).withoutPath();
         }
         Target filter = target;
         Predicate<String> named = target == null ? name -> true : target.gatewayName()::equalsIgnoreCase;
