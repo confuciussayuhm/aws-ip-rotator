@@ -26,10 +26,10 @@ final class MappingAddition {
     }
 
     /**
-     * A missing mapping is created, enabled. A gateway whose URL the mapping already holds is not added again, and an
-     * existing gateway is not added to a mapping that already holds a gateway from its region: the operator's choice
-     * for that region stands. So added counts only new gateways and gatewayCount what the mapping holds. The master
-     * switch is only read.
+     * A missing mapping is created, enabled. No gateway is added to a mapping that already holds a gateway from its
+     * region, whether the run created it or found it: the mapping's gateway for that region stands, and a created one
+     * stays in AWS for the operator to add by hand. A gateway whose URL the mapping already holds is not added again.
+     * So added counts only new gateways and gatewayCount what the mapping holds. The master switch is only read.
      */
     static Result add(Map<String, DomainConfig> domains, Target target, List<GatewayCreation.DeployedGateway> gateways,
             boolean masterEnabled) {
@@ -38,7 +38,7 @@ final class MappingAddition {
         DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
         int before = dc.getGatewayCount();
         for (GatewayCreation.DeployedGateway g : gateways) {
-            if (g.existing() && dc.holdsGatewayFrom(g.region())) continue;
+            if (dc.holdsGatewayFrom(g.region())) continue;
             dc.addGateway(new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()));
         }
         int count = dc.getGatewayCount();

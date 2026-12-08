@@ -64,6 +64,19 @@ class ExistingGatewayMappingTest {
                 "https://east1.execute-api.us-east-1.amazonaws.com/prod"), mappedUrls());
     }
 
+    @Test void createdGatewaysStartTheMappingATargetHasNotGotYet() {
+        var out = create(US, EU);
+
+        assertEquals(Set.of(US, EU), Set.copyOf(creates));
+        var mapping = out.getAsJsonObject("mapping");
+        assertEquals(DOMAIN, mapping.get("domain").getAsString());
+        assertEquals(2, mapping.get("added").getAsInt());
+        assertEquals(2, mapping.get("gatewayCount").getAsInt());
+        assertTrue(mapping.get("enabled").getAsBoolean());
+        assertEquals(List.of("https://newuseast1.execute-api.us-east-1.amazonaws.com/v1",
+                "https://neweuwest1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+    }
+
     @Test void runningTheSameCallAgainAddsNothing() {
         existing(US, "east1", "prod");
         create(EU, US);
@@ -212,15 +225,20 @@ class ExistingGatewayMappingTest {
                 "https://west1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
     }
 
-    @Test void createdGatewayJoinsAMappingThatHoldsAnotherGatewayFromItsRegion() {
+    // The created gateway still exists in AWS; only the mapping leaves it out.
+    @Test void mappingThatHoldsAGatewayFromACreatedGatewaysRegionGainsNothingThere() {
         held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", US);
 
-        var out = create(US);
+        var out = create(US, EU);
 
         assertEquals("CREATED", result(out, 0).get("status").getAsString());
-        assertEquals(1, out.getAsJsonObject("mapping").get("added").getAsInt());
+        assertEquals("newuseast1", result(out, 0).get("apiId").getAsString());
+        assertEquals("CREATED", result(out, 1).get("status").getAsString());
+        var mapping = out.getAsJsonObject("mapping");
+        assertEquals(1, mapping.get("added").getAsInt());
+        assertEquals(2, mapping.get("gatewayCount").getAsInt());
         assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1",
-                "https://newuseast1.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+                "https://neweuwest1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
     }
 
     @Test void masterSwitchOffStaysOffAndTheNewMappingIsNotEffective() {
