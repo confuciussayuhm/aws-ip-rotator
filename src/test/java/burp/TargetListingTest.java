@@ -107,10 +107,10 @@ class TargetListingTest {
         apis.put("eu-west-1", List.of());
         List<String> creates = new ArrayList<>();
         Map<String, DomainConfig> domains = new LinkedHashMap<>();
-        var creation = new GatewayCreation(inventory::creationPage, inventory::deployment, (t, r, s) -> {
+        var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
             creates.add(r + " " + t);
             return new GatewayCreation.DeployedGateway(r, "underscore-west", "https://underscore-west.execute-api." + r + ".amazonaws.com/" + s + "/");
-        }, (t, g, active) -> MappingAddition.add(domains, t, g, true).toJson(), () -> true);
+        }, (t, g, active) -> MappingAddition.add(domains, t, g, true).toJson(), () -> true, e -> fail(e));
 
         var out = JsonParser.parseString(creation.create(UNDERSCORE_TARGET, "v1", new String[]{"us-east-1", "eu-west-1"}, true, () -> true))
                 .getAsJsonObject();
@@ -191,11 +191,6 @@ class TargetListingTest {
             int end = Math.min(at + req.limit(), all.size());
             var page = GetRestApisResponse.builder().items(all.subList(Math.min(at, all.size()), end));
             return (end < all.size() ? page.position(String.valueOf(end)) : page).build();
-        }
-        public GetRestApiResponse getRestApi(GetRestApiRequest req) {
-            var api = apis.getOrDefault(region, List.of()).stream().filter(a -> a.id().equals(req.restApiId())).findFirst()
-                    .orElseThrow(() -> NotFoundException.builder().statusCode(404).build());
-            return GetRestApiResponse.builder().id(api.id()).name(api.name()).createdDate(api.createdDate()).build();
         }
         public GetResourcesResponse getResources(GetResourcesRequest req) {
             inspected.add(req.restApiId());

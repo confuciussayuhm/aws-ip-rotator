@@ -55,37 +55,48 @@ final class GatewayCreation {
         /** A gateway this job created. */
         DeployedGateway(String region, String apiId, String proxyUrl) { this(region, apiId, proxyUrl, false); }
     }
-    interface Pages { String read(String region, String position, String target); }
     /**
-     * An existing REST API as the mapping step chooses it: when it was created, and the proxy URL of its deployed stage
-     * in the form a created gateway reports, null when it has none.
+     * A page of the region's REST APIs named and built for the target, as {@link GatewayInventory#creationPage} gives
+     * it: each match carries the createdDate its listing gave.
      */
-    record Deployment(Instant createdDate, String proxyUrl) {}
-    interface Stages { Deployment deployment(String region, String apiId); }
+    interface Pages { String read(String region, String position, String target); }
+    /** The proxy URL of a REST API's deployed stage, in the form a created gateway reports; null when it has none. */
+    interface DeployedStages { String proxyUrl(String region, String apiId); }
     interface Creator { DeployedGateway create(String targetUrl, String region, String stageName) throws Exception; }
     interface Mapper { JsonObject add(String targetUrl, List<DeployedGateway> gateways, BooleanSupplier active); }
 
     enum Check { NO_MATCH, MATCH, UNKNOWN }
-    record Lookup(Check check, List<String> apiIds) {}
+    /** A REST API the check found for the target, and when it was created (null when its listing gave no date). */
+    record Match(String apiId, Instant createdDate) {}
+    record Lookup(Check check, List<Match> matches) {
+        List<String> apiIds() { return matches.stream().map(Match::apiId).toList(); }
+    }
+    private static final Comparator<Match> OLDEST_FIRST = Comparator.comparing(Match::createdDate,
+            Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Match::apiId);
 
     private final Pages pages;
-    private final Stages stages;
+    private final DeployedStages deployedStages;
     private final Creator creator;
     private final Mapper mapper;
     private final BooleanSupplier mappingAllowed;
+    private final Consumer<String> errorLog;
     private final Duration maxWait;
     private ProgressJob current;
 
-    GatewayCreation(Pages pages, Stages stages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed) {
-        this(pages, stages, creator, mapper, mappingAllowed, Duration.ofSeconds(MAX_WAIT_SECONDS));
+    /** errorLog takes what an operator should see in the extension's error log. */
+    GatewayCreation(Pages pages, DeployedStages deployedStages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed,
+            Consumer<String> errorLog) {
+        this(pages, deployedStages, creator, mapper, mappingAllowed, errorLog, Duration.ofSeconds(MAX_WAIT_SECONDS));
     }
 
-    GatewayCreation(Pages pages, Stages stages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed, Duration maxWait) {
+    GatewayCreation(Pages pages, DeployedStages deployedStages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed,
+            Consumer<String> errorLog, Duration maxWait) {
         this.pages = pages;
-        this.stages = stages;
+        this.deployedStages = deployedStages;
         this.creator = creator;
         this.mapper = mapper;
         this.mappingAllowed = mappingAllowed;
+        this.errorLog = errorLog;
         this.maxWait = maxWait;
     }
 
@@ -160,7 +171,7 @@ final class GatewayCreation {
             JsonArray ids = new JsonArray();
             lookup.apiIds().forEach(ids::add);
             r.add("apiIds", ids);
-            return new Outcome(r, addToMapping ? deployed(region, lookup.apiIds(), active) : null);
+            return new Outcome(r, addToMapping ? deployed(region, lookup.matches(), active) : null);
         }
         if (lookup.check() == Check.UNKNOWN) {
             r.addProperty("status", "UNVERIFIED");
@@ -183,24 +194,23 @@ final class GatewayCreation {
     }
 
     // The oldest of the region's existing gateways that has a deployed stage, the lowest API id among equally old ones:
-    // the same one whatever order AWS lists them in, and one per region, so a rerun picks the same one.
-    private DeployedGateway deployed(String region, List<String> apiIds, BooleanSupplier active) {
-        record Candidate(String apiId, Deployment deployment) {}
-        List<Candidate> candidates = new ArrayList<>();
-        for (String apiId : apiIds) {
+    // the same one whatever order AWS lists them in, and one per region, so a rerun picks the same one. Stages are read
+    // oldest first up to that one. A read that fails before then adds nothing for the region, never a younger gateway
+    // that a rerun whose reads all succeed would not pick.
+    private DeployedGateway deployed(String region, List<Match> matches, BooleanSupplier active) {
+        for (Match api : matches.stream().sorted(OLDEST_FIRST).toList()) {
             if (!active.getAsBoolean()) return null;
+            String proxyUrl;
             try {
-                Deployment d = stages.deployment(region, apiId);
-                if (d != null && d.proxyUrl() != null) candidates.add(new Candidate(apiId, d));
+                proxyUrl = deployedStages.proxyUrl(region, api.apiId());
             } catch (RuntimeException e) {
-                // A gateway that cannot be read counts as undeployed: it stays out of the mapping.
+                errorLog.accept("MCP creation: adds no existing gateway in " + region + " to the mapping: the stages of REST API "
+                        + api.apiId() + " could not be read (" + errorCode(e) + ": " + e.getMessage() + ")");
+                return null;
             }
+            if (proxyUrl != null) return new DeployedGateway(region, api.apiId(), proxyUrl, true);
         }
-        return candidates.stream()
-                .min(Comparator.comparing((Candidate c) -> c.deployment().createdDate(), Comparator.nullsLast(Comparator.naturalOrder()))
-                        .thenComparing(Candidate::apiId))
-                .map(c -> new DeployedGateway(region, c.apiId(), c.deployment().proxyUrl(), true))
-                .orElse(null);
+        return null;
     }
 
     private JsonObject addToMapping(String targetUrl, List<DeployedGateway> created, BooleanSupplier active) {
@@ -236,7 +246,7 @@ final class GatewayCreation {
     static Lookup check(String targetUrl, String region, Pages pages, BooleanSupplier active) {
         String token = "";
         Set<String> seen = new HashSet<>();
-        List<String> ids = new ArrayList<>();
+        List<Match> matches = new ArrayList<>();
         boolean unknown = true;
         try {
             for (int i = 0; i < 100 && active.getAsBoolean(); i++) {
@@ -248,8 +258,12 @@ final class GatewayCreation {
                 boolean incomplete = !"COMPLETE".equals(page.get("status").getAsString());
                 for (var row : page.getAsJsonArray("items")) {
                     var item = row.getAsJsonObject();
-                    if ("MATCH".equals(item.get("targetMatch").getAsString())) ids.add(item.get("id").getAsString());
-                    else incomplete = true;
+                    if ("MATCH".equals(item.get("targetMatch").getAsString())) {
+                        var created = item.get("createdDate");
+                        matches.add(new Match(item.get("id").getAsString(), created == null ? null : Instant.parse(created.getAsString())));
+                    } else {
+                        incomplete = true;
+                    }
                 }
                 var next = page.get("nextPosition");
                 if (next == null || next.isJsonNull()) {
@@ -262,7 +276,7 @@ final class GatewayCreation {
         } catch (RuntimeException ignored) {
             unknown = true;
         }
-        if (!ids.isEmpty()) return new Lookup(Check.MATCH, List.copyOf(ids));
+        if (!matches.isEmpty()) return new Lookup(Check.MATCH, List.copyOf(matches));
         return new Lookup(unknown ? Check.UNKNOWN : Check.NO_MATCH, List.of());
     }
 }

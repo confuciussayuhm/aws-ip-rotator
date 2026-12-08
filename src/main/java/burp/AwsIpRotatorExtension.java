@@ -165,10 +165,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms");
                     return page;
                 },
-                inventory::deployment,
+                inventory::proxyUrl,
                 (target, region, stage) -> createForMcp(manager, target, region, stage),
                 (target, gateways, active) -> addToMapping(manager, target, gateways, active),
-                gatewayAdmin::hasMappingAccess);
+                gatewayAdmin::hasMappingAccess,
+                logging::logToError);
         gatewayAdmin.enable(inventory, cleanup, creation);
     }
 

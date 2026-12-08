@@ -94,17 +94,25 @@ public final class GatewayInventory {
      * APIs plus two per candidate, however many other APIs the account holds. A renamed gateway is not found this way.
      */
     public String list(String region, String kind, String position, String targetUrl) {
-        if (targetUrl == null || targetUrl.isEmpty()) return list(region, kind, position, null, PAGE_SIZE, name -> true);
-        String expected = AwsIpRotatorManager.gatewayName(targetUrl);
-        return list(region, kind, position, targetUrl, MAX_PAGE_SIZE, expected::equalsIgnoreCase);
+        return list(region, kind, position, targetUrl, false);
     }
 
-    /** The check before creation: {@link #list} of REST APIs filtered to targetUrl. */
+    /**
+     * The check before creation: {@link #list} of REST APIs filtered to targetUrl, each match with the createdDate
+     * its listing gave, so choosing among them needs no further read.
+     */
     String creationPage(String region, String position, String targetUrl) {
-        return list(region, "REST", position, targetUrl);
+        return list(region, "REST", position, targetUrl, true);
     }
 
-    private String list(String region, String kind, String position, String targetUrl, int pageSize, Predicate<String> inspect) {
+    private String list(String region, String kind, String position, String targetUrl, boolean dated) {
+        if (targetUrl == null || targetUrl.isEmpty()) return list(region, kind, position, null, PAGE_SIZE, name -> true, dated);
+        String expected = AwsIpRotatorManager.gatewayName(targetUrl);
+        return list(region, kind, position, targetUrl, MAX_PAGE_SIZE, expected::equalsIgnoreCase, dated);
+    }
+
+    private String list(String region, String kind, String position, String targetUrl, int pageSize, Predicate<String> inspect,
+                        boolean dated) {
         boolean knownKind = kind != null && supported.containsKey(kind);
         boolean knownRegion = knownKind && region != null && supported.get(kind).contains(region);
         Page page = new Page(knownRegion ? region : null, knownKind ? kind : null);
@@ -125,14 +133,16 @@ public final class GatewayInventory {
         String token = emptyToNull(position);
         try {
             Region awsRegion = Region.of(region);
-            String next = kind.equals("REST") ? readRest(awsRegion, token, target, page, pageSize, inspect) : readV2(awsRegion, token, page);
+            String next = kind.equals("REST") ? readRest(awsRegion, token, target, page, pageSize, inspect, dated)
+                    : readV2(awsRegion, token, page);
             return page.finish(token, emptyToNull(next));
         } catch (RuntimeException e) {
             return page.error(errorCode(e));
         }
     }
 
-    private String readRest(Region region, String position, Target target, Page page, int pageSize, Predicate<String> inspect) {
+    private String readRest(Region region, String position, Target target, Page page, int pageSize, Predicate<String> inspect,
+                            boolean dated) {
         try (ApiGatewayClient client = restClient.apply(region)) {
             var response = client.getRestApis(GetRestApisRequest.builder().position(position).limit(pageSize).build());
             for (RestApi api : response.items()) {
@@ -142,6 +152,7 @@ public final class GatewayInventory {
                     try {
                         if (!matches(client, api.id(), target)) continue;
                         item.addProperty("targetMatch", "MATCH");
+                        if (dated && api.createdDate() != null) item.addProperty("createdDate", api.createdDate().toString());
                     } catch (RuntimeException e) {
                         item.addProperty("targetMatch", "UNKNOWN");
                         item.addProperty("error", errorCode(e));
@@ -327,16 +338,15 @@ public final class GatewayInventory {
     }
 
     /**
-     * A REST API in a region of the connected partition: when it was created, and the URL the rotator routes through,
-     * its deployed stage in the form a created gateway reports. The URL is null when the API has no stage.
+     * The URL the rotator routes through for a REST API in a region of the connected partition: its deployed stage,
+     * in the form a created gateway reports. Null when the API has no stage.
      */
-    GatewayCreation.Deployment deployment(String region, String apiId) {
+    String proxyUrl(String region, String apiId) {
         if (region == null || !supported.get("REST").contains(region)) {
             throw new IllegalArgumentException("Supply a REST API region of the connected AWS partition.");
         }
         try (ApiGatewayClient client = restClient.apply(Region.of(region))) {
-            var api = client.getRestApi(GetRestApiRequest.builder().restApiId(apiId).build());
-            return new GatewayCreation.Deployment(api.createdDate(), stageUrl(client, region, apiId));
+            return stageUrl(client, region, apiId);
         }
     }
 
