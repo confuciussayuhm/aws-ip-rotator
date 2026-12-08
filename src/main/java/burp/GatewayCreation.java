@@ -33,12 +33,24 @@ final class GatewayCreation {
     private static final int MAX_PARALLEL = REGIONS.size();
 
     /**
-     * A creation request: targetUrl as given, which each gateway is created for and the result repeats, and the target
-     * it names, which the check and the mapping use.
+     * A creation request: targetUrl as given, which the result repeats, and the target it names. Each gateway is created
+     * for that target without its path, which the check and the mapping use too: a mapping sends every path of its host
+     * through any of its gateways, so a gateway serves a whole host.
      */
     record Draft(String targetUrl, Target target, String stageName, List<String> regions) {
         Draft(String targetUrl, String stageName, List<String> regions) {
             this(targetUrl, Target.parseBackend(targetUrl), stageName, regions);
+        }
+
+        /** What each gateway is created for: the target without its path. */
+        Target host() {
+            return target.withoutPath();
+        }
+
+        /** The note a result carries when targetUrl has a path, naming the path and the target used; null when it has none. */
+        String note() {
+            return target.hasPath() ? "Dropped the path " + target.rawPath() + " from targetUrl: a gateway serves a whole host, "
+                    + "so these gateways are for " + host().url() + "." : null;
         }
 
         Draft {
@@ -111,6 +123,7 @@ final class GatewayCreation {
         JsonObject header = new JsonObject();
         header.addProperty("targetUrl", draft.targetUrl());
         header.addProperty("stageName", draft.stageName());
+        if (draft.note() != null) header.addProperty("note", draft.note());
         List<JsonObject> heads = new ArrayList<>();
         for (String region : draft.regions()) {
             JsonObject head = new JsonObject();
@@ -159,7 +172,7 @@ final class GatewayCreation {
         for (DeployedGateway c : mappable) {
             if (c != null) gateways.add(c);
         }
-        if (addToMapping && !gateways.isEmpty()) job.trailer("mapping", addToMapping(draft.target(), gateways, active));
+        if (addToMapping && !gateways.isEmpty()) job.trailer("mapping", addToMapping(draft.host(), gateways, active));
     }
 
     /** mappable: the region's gateway to add to the mapping, if there is one. */
@@ -169,7 +182,7 @@ final class GatewayCreation {
         String region = r.get("region").getAsString();
         if (!active.getAsBoolean()) return failed(r, "SessionChanged");
         phase.accept("CHECKING");
-        Lookup lookup = check(draft.target(), region, pages, active);
+        Lookup lookup = check(draft.host(), region, pages, active);
         if (lookup.check() == Check.MATCH) {
             r.addProperty("status", "EXISTS");
             JsonArray ids = new JsonArray();
@@ -184,7 +197,7 @@ final class GatewayCreation {
         if (!active.getAsBoolean()) return failed(r, "SessionChanged");
         phase.accept("CREATING");
         try {
-            DeployedGateway c = creator.create(draft.targetUrl(), region, draft.stageName());
+            DeployedGateway c = creator.create(draft.host().url(), region, draft.stageName());
             r.addProperty("status", "CREATED");
             r.addProperty("apiId", c.apiId());
             r.addProperty("proxyUrl", c.proxyUrl());

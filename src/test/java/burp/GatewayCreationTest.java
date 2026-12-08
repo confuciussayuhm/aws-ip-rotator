@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GatewayCreationTest {
-    private static final String TARGET = "https://app.example.invalid/base";
+    private static final String TARGET = "https://app.example.invalid";
     private static final String US = "us-east-1", EU = "eu-west-1";
 
     private final Map<String, List<String>> pagesByRegion = new ConcurrentHashMap<>();
