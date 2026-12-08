@@ -225,6 +225,24 @@ public class AwsIpRotatorExtension implements BurpExtension {
         });
     }
 
+    // Runs on the event thread for the gateways a refresh of the AWS Gateways table read: the first time the rotator
+    // learns the target of a gateway a saved project mapped, which may have been made for a path of its host.
+    private void unmapPathGateways(List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways) {
+        boolean changed = false;
+        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : gateways) {
+            var api = new GatewayCleanup.Resource(gateway.region, gateway.apiId);
+            for (String line : MappingRemoval.removeMadeForAPath(config.mappings, api, gateway.targetUrl)) {
+                logging.logToOutput(line);
+                changed = true;
+            }
+        }
+        if (changed) {
+            for (DomainConfig mapping : config.mappings.all()) mappingsTableModel.show(mapping);
+            saveDomainMappings();
+            refreshMappingDetails.run();
+        }
+    }
+
     /**
      * Check if a stage name is in the blacklist
      */
@@ -1146,6 +1164,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 gateway.createdDate.toString()
                             });
                         }
+                        unmapPathGateways(gateways);
                     }));
             }
 

@@ -46,6 +46,31 @@ final class MappingRemoval {
         return changed;
     }
 
+    /**
+     * Takes the REST API's gateways out of every mapping when targetUrl, the target AWS lists for it, has a path. A
+     * mapping sends every path of its host through each of its gateways, so one made for a path would send requests to
+     * that path's subtree; the store refuses them, but a project saved earlier can still hold one, and a saved gateway
+     * has no target until the rotator reads it from AWS. Returns one line per mapping changed, naming the gateway and its
+     * path, for the log; none when targetUrl has no path or is no HTTP(S) URL. The caller saves and displays the mappings.
+     */
+    static List<String> removeMadeForAPath(MappingStore domains, GatewayCleanup.Resource api, String targetUrl) {
+        Target target;
+        try {
+            target = Target.parseBackend(targetUrl);
+        } catch (IllegalArgumentException e) {
+            return List.of();
+        }
+        if (!target.hasPath()) return List.of();
+        List<String> log = new ArrayList<>();
+        for (Result m : remove(domains, api, false)) {
+            log.add("Removed REST API " + api.id() + " in " + api.region() + " from mapping " + m.domain()
+                    + ": it was made for the path " + target.rawPath() + " of " + target.withoutPath().url()
+                    + ", and a mapping sends every path of its host through each of its gateways. Update Gateway to "
+                    + target.withoutPath().url() + " to use it again.");
+        }
+        return log;
+    }
+
     private static boolean belongsTo(GatewayConfig gateway, GatewayCleanup.Resource api) {
         String prefix = api.id() + ".execute-api." + api.region() + ".";
         String host = gateway.host();
