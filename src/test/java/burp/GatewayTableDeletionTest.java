@@ -30,9 +30,9 @@ class GatewayTableDeletionTest {
     private final List<String> rowsRemoved = Collections.synchronizedList(new ArrayList<>());
     private volatile String unmapFailsFor;
     private final GatewayTableDeletion deletion = new GatewayTableDeletion(
-            (apiId, region) -> {
-                if (refusals.containsKey(apiId)) throw refusals.get(apiId);
-                deletedInAws.add(apiId);
+            api -> {
+                if (refusals.containsKey(api.id())) throw refusals.get(api.id());
+                deletedInAws.add(api.id());
             },
             gateway -> {
                 if (gateway.id().equals(unmapFailsFor)) throw new IllegalStateException("Burp UI operation interrupted.");
@@ -96,7 +96,7 @@ class GatewayTableDeletionTest {
     }
 
     private static GatewayTableDeletion.Gateway row(String apiId, String region) {
-        return new GatewayTableDeletion.Gateway(apiId, "aws_ip_rotator_target_example", region);
+        return new GatewayTableDeletion.Gateway(new GatewayCleanup.Resource(region, apiId), "aws_ip_rotator_target_example");
     }
 
     private static GatewayConfig mapped(String apiId, String region) {

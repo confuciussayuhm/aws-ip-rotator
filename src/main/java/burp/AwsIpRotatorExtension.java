@@ -185,7 +185,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 r -> {
                     logging.logToOutput("MCP cleanup: REST API " + r.id() + " in " + r.region() + " is deleted");
                     SwingUtilities.invokeLater(() -> {
-                        if (!unloaded && awsManager == manager) removeGatewayRow(r.region(), r.id());
+                        if (!unloaded && awsManager == manager) removeGatewayRow(r);
                     });
                 });
         var inventory = manager.inventory(this::targetRead);
@@ -892,9 +892,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     for (int viewRow : selectedRows) {
                         int modelRow = gatewaysTable.convertRowIndexToModel(viewRow);
                         gatewaysToDelete.add(new GatewayTableDeletion.Gateway(
-                                (String) gatewaysTableModel.getValueAt(modelRow, 0),
-                                (String) gatewaysTableModel.getValueAt(modelRow, 1),
-                                (String) gatewaysTableModel.getValueAt(modelRow, 4)));
+                                new GatewayCleanup.Resource((String) gatewaysTableModel.getValueAt(modelRow, 4),
+                                        (String) gatewaysTableModel.getValueAt(modelRow, 0)),
+                                (String) gatewaysTableModel.getValueAt(modelRow, 1)));
                     }
 
                     // Disable controls while the parallel deletion runs
@@ -905,15 +905,15 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     // Each gateway AWS deletes leaves the table at once and is taken out of the domain mappings;
                     // failures keep the real AWS error message.
                     var deletion = new GatewayTableDeletion(
-                            (apiId, region) -> {
+                            api -> {
                                 var manager = awsManager;
                                 if (manager == null) throw new IllegalStateException("AWS manager not initialized");
-                                manager.deleteGatewayInRegionOrThrow(apiId, region);
+                                manager.deleteGatewayInRegionOrThrow(api.id(), api.region());
                             },
                             this::removeFromMappings,
                             r -> {
                                 logging.logToOutput("Deleted gateway: " + r.id() + " in region " + r.region());
-                                SwingUtilities.invokeLater(() -> removeGatewayRow(r.region(), r.id()));
+                                SwingUtilities.invokeLater(() -> removeGatewayRow(r));
                             });
                     SwingWorker<List<String>, Void> worker = new SwingWorker<>() {
                         @Override
@@ -1246,10 +1246,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
         if (deleteButton != null) deleteButton.setEnabled(enabled);
     }
 
-    /** Remove the table row for the given API id in the region, if present. Must be called on the EDT. */
-    private void removeGatewayRow(String region, String apiId) {
+    /** Remove the table row of the REST API, if present. Must be called on the EDT. */
+    private void removeGatewayRow(GatewayCleanup.Resource api) {
         for (int row = 0; row < gatewaysTableModel.getRowCount(); row++) {
-            if (apiId.equals(gatewaysTableModel.getValueAt(row, 0)) && (region == null || region.equals(gatewaysTableModel.getValueAt(row, 4)))) {
+            if (api.id().equals(gatewaysTableModel.getValueAt(row, 0))
+                    && (api.region() == null || api.region().equals(gatewaysTableModel.getValueAt(row, 4)))) {
                 gatewaysTableModel.removeRow(row);
                 break;
             }

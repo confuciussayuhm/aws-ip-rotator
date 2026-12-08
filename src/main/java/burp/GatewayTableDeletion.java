@@ -15,12 +15,12 @@ import java.util.function.Consumer;
 final class GatewayTableDeletion {
     private static final int MAX_PARALLEL = 8;
 
-    /** A selected row of the AWS Gateways table. */
-    record Gateway(String apiId, String name, String region) {}
+    /** A selected row of the AWS Gateways table: its REST API and that API's name. */
+    record Gateway(GatewayCleanup.Resource api, String name) {}
 
     interface Aws {
         /** Returns once AWS accepted the deletion; throws AWS's error when it refused. */
-        void delete(String apiId, String region) throws Exception;
+        void delete(GatewayCleanup.Resource api) throws Exception;
     }
 
     private final Aws aws;
@@ -53,14 +53,14 @@ final class GatewayTableDeletion {
     }
 
     private void deleteOne(Gateway g, List<String> failures) {
-        String label = g.name() + " (" + g.apiId() + ") - " + g.region() + ": ";
+        var api = g.api();
+        String label = g.name() + " (" + api.id() + ") - " + api.region() + ": ";
         try {
-            aws.delete(g.apiId(), g.region());
+            aws.delete(api);
         } catch (Exception e) {
             failures.add(label + e.getMessage());
             return;
         }
-        var api = new GatewayCleanup.Resource(g.region(), g.apiId());
         deleted.accept(api);
         try {
             unmap.accept(api);
