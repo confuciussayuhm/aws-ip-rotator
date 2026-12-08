@@ -42,10 +42,13 @@ class GatewayDispatcherTest {
         return mapped(new MappingStore(), domain, gatewayUrls);
     }
 
-    /** Adds the domain's mapping to mappings. */
+    /**
+     * Adds the domain's mapping to mappings. Its gateways go straight into the mapping, past the store's check, so a
+     * test can hand the dispatcher a gateway URL the store refuses.
+     */
     private static MappingStore mapped(MappingStore mappings, String domain, String... gatewayUrls) {
-        mappings.ensure(domain);
-        for (String url : gatewayUrls) mappings.addGateway(domain, new GatewayConfig(url, url.contains(".eu-west-1.") ? "eu-west-1" : "us-east-1"));
+        DomainConfig mapping = mappings.ensure(domain);
+        for (String url : gatewayUrls) mapping.addGateway(new GatewayConfig(url, url.contains(".eu-west-1.") ? "eu-west-1" : "us-east-1"));
         return mappings;
     }
 

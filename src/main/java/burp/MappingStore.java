@@ -1,6 +1,8 @@
 package burp;
 
 import burp.api.montoya.persistence.PersistedObject;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -61,6 +63,9 @@ final class MappingStore {
      * creation and a project being loaded. Makes the host's mapping when there is none. False when the mapping
      * already holds the gateway's URL.
      *
+     * A gateway URL the rotator cannot send a rotated request to is refused: one that is not a URL, whose scheme is not
+     * http or https, or that names no host. Such a gateway would fail every request that picked it.
+     *
      * target is the backend the gateway proxies to, when the caller knows it (null when it does not). A gateway made
      * for a path of its host is refused: a mapping sends every path of its host through each of its gateways, and such
      * a gateway would put its path in front of every one.
@@ -68,6 +73,7 @@ final class MappingStore {
      * @throws IllegalArgumentException saying why the gateway is refused; the mappings are left as they were
      */
     boolean addGateway(String host, GatewayConfig gateway, Target target) {
+        refuseUnusableUrl(gateway.getGatewayUrl());
         if (target != null && target.hasPath()) {
             String origin = target.withoutPath().url();
             throw new IllegalArgumentException(gateway.label() + " was made for the path " + target.rawPath() + " of " + origin
@@ -75,6 +81,25 @@ final class MappingStore {
                     + origin + " and add it again.");
         }
         return ensure(host).addGateway(gateway);
+    }
+
+    /** Throws IllegalArgumentException naming why the rotator could not send a request to gatewayUrl. */
+    private static void refuseUnusableUrl(String gatewayUrl) {
+        URI url;
+        try {
+            url = new URI(gatewayUrl);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("The gateway URL " + gatewayUrl + " is not a URL: " + e.getReason()
+                    + (e.getIndex() >= 0 ? " at index " + e.getIndex() : "") + ".");
+        }
+        String scheme = url.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+            throw new IllegalArgumentException("The gateway URL " + gatewayUrl + (scheme == null ? " has no scheme" : " has the scheme " + scheme)
+                    + ". The rotator sends rotated requests over http or https only, so a gateway URL must start with http:// or https://.");
+        }
+        if (url.getHost() == null) {
+            throw new IllegalArgumentException("The gateway URL " + gatewayUrl + " names no host for the rotator to send rotated requests to.");
+        }
     }
 
     /**

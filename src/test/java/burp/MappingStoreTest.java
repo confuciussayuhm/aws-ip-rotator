@@ -42,6 +42,50 @@ class MappingStoreTest {
         assertEquals(List.of(WEST), mappings.find("target.example").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
     }
 
+    @Test void aGatewayUrlWithAnotherSchemeThanHttpOrHttpsIsRefusedWithAMessageNamingTheScheme() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("api.example.com",
+                new GatewayConfig("ftp://gateway.example/v1", "unknown")));
+
+        assertEquals("The gateway URL ftp://gateway.example/v1 has the scheme ftp. The rotator sends rotated requests over "
+                + "http or https only, so a gateway URL must start with http:// or https://.", e.getMessage());
+        assertNull(mappings.find("api.example.com"), "A refused gateway makes no mapping");
+    }
+
+    @Test void aGatewayUrlNamingNoHostIsRefused() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("api.example.com",
+                new GatewayConfig("https:///v1", "unknown")));
+
+        assertEquals("The gateway URL https:///v1 names no host for the rotator to send rotated requests to.", e.getMessage());
+        assertNull(mappings.find("api.example.com"));
+    }
+
+    @Test void aGatewayUrlWithoutASchemeIsRefused() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("api.example.com",
+                new GatewayConfig("abc123defg.execute-api.us-east-1.amazonaws.com/v1", "us-east-1")));
+
+        assertEquals("The gateway URL abc123defg.execute-api.us-east-1.amazonaws.com/v1 has no scheme. The rotator sends "
+                + "rotated requests over http or https only, so a gateway URL must start with http:// or https://.", e.getMessage());
+    }
+
+    @Test void aGatewayUrlThatIsNoUrlIsRefused() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("api.example.com",
+                new GatewayConfig("https://gate way.example/v1", "unknown")));
+
+        assertEquals("The gateway URL https://gate way.example/v1 is not a URL: Illegal character in authority at index 12.",
+                e.getMessage());
+        assertNull(mappings.find("api.example.com"));
+    }
+
+    @Test void httpAndHttpsGatewayUrlsWithOrWithoutAStagePathJoinTheMapping() {
+        var urls = List.of(EAST, EAST + "/", "https://gateway.example", "http://gateway.example:8080/stage/v1",
+                "http://10.0.0.5", "HTTPS://Gateway.Example/v1");
+        for (String url : urls) assertTrue(mappings.addGateway("api.example.com", new GatewayConfig(url, "unknown")), url);
+
+        assertEquals(urls, urls(mappings.find("api.example.com")));
+        assertTrue(mappings.setWeight("api.example.com", "http://gateway.example:8080/stage/v1", 25),
+                "A weight edit is never refused");
+    }
+
     @Test void aGatewayMadeForItsHostJoinsTheMapping() {
         assertTrue(mappings.addGateway("Target.example", new GatewayConfig(EAST, "us-east-1"), Target.parse("https://target.example/")));
         assertFalse(mappings.addGateway("target.example", new GatewayConfig(EAST, "us-east-1"), Target.parse("https://target.example")));
