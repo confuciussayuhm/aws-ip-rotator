@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -31,6 +32,7 @@ final class MappingStore {
     private static final Admission ADMITTED = new Admission();
     private final ConcurrentSkipListMap<String, DomainConfig> mappings = new ConcurrentSkipListMap<>();
     private final Function<String, DomainConfig> newMapping;
+    private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
 
     MappingStore() {
         this(DomainConfig::new);
@@ -39,6 +41,18 @@ final class MappingStore {
     /** newMapping makes the mapping for a name the store holds none for; tests use it to stand in a mapping. */
     MappingStore(Function<String, DomainConfig> newMapping) {
         this.newMapping = newMapping;
+    }
+
+    /**
+     * listener runs after each change to the mappings' gateways, on the thread that made it: a gateway added, removed or
+     * given a new weight, a mapping removed, the mappings cleared or loaded.
+     */
+    void onChange(Runnable listener) {
+        listeners.add(listener);
+    }
+
+    private void changed() {
+        listeners.forEach(Runnable::run);
     }
 
     /** The name a host's mapping is kept under. */
@@ -85,7 +99,9 @@ final class MappingStore {
             throw new IllegalArgumentException(gateway.label() + " was made for " + target.pathAndWhy() + ". Update Gateway to "
                     + origin + " and add it again.");
         }
-        return ensure(host).addGateway(gateway, ADMITTED);
+        boolean added = ensure(host).addGateway(gateway, ADMITTED);
+        if (added) changed();
+        return added;
     }
 
     /** Throws IllegalArgumentException naming why the rotator could not send a request to gatewayUrl. */
@@ -114,16 +130,40 @@ final class MappingStore {
      */
     boolean setWeight(String host, String gatewayUrl, int weight) {
         DomainConfig mapping = find(host);
-        return mapping != null && mapping.setWeight(gatewayUrl, weight);
+        boolean set = mapping != null && mapping.setWeight(gatewayUrl, weight);
+        if (set) changed();
+        return set;
+    }
+
+    /** Takes the gateway with this URL out of the host's mapping. False when the mapping holds no such gateway, or there is none. */
+    boolean removeGateway(String host, String gatewayUrl) {
+        DomainConfig mapping = find(host);
+        boolean removed = mapping != null && mapping.removeGateway(gatewayUrl);
+        if (removed) changed();
+        return removed;
+    }
+
+    /**
+     * Takes every gateway of the REST API ({@link GatewayConfig#belongsTo}) out of the host's mapping. Returns how many
+     * it took out: none when there is no such mapping.
+     */
+    int removeGatewaysOf(String host, GatewayCleanup.Resource api) {
+        DomainConfig mapping = find(host);
+        int removed = mapping == null ? 0 : mapping.removeGatewaysOf(api);
+        if (removed > 0) changed();
+        return removed;
     }
 
     /** Removes the host's mapping and returns it, or null when there was none. */
     DomainConfig remove(String host) {
-        return mappings.remove(name(host));
+        DomainConfig removed = mappings.remove(name(host));
+        if (removed != null) changed();
+        return removed;
     }
 
     void clear() {
         mappings.clear();
+        changed();
     }
 
     /** Every mapping, ordered by name. */
