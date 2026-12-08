@@ -3,6 +3,8 @@ package burp;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.*;
@@ -13,6 +15,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -113,6 +116,84 @@ class ExistingGatewayMappingTest {
         assertEquals(0, create(US).getAsJsonObject("mapping").get("added").getAsInt());
     }
 
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void theOldestDeployedGatewayIsAddedWhicheverOrderTheRegionListsThemIn(boolean newestFirst) {
+        Runnable oldest = () -> existing(US, "oldest", Instant.parse("2026-01-01T00:00:00Z"));
+        Runnable middle = () -> existing(US, "middle", Instant.parse("2026-02-01T00:00:00Z"), "v1");
+        Runnable newest = () -> existing(US, "newest", Instant.parse("2026-03-01T00:00:00Z"), "v1");
+        (newestFirst ? List.of(newest, middle, oldest) : List.of(oldest, middle, newest)).forEach(Runnable::run);
+
+        var out = create(US);
+
+        assertEquals(1, out.getAsJsonObject("mapping").get("added").getAsInt());
+        assertEquals(List.of("https://middle.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {true, false})
+    void gatewaysCreatedAtTheSameTimeAreChosenByApiId(boolean reversed) {
+        Runnable a = () -> existing(US, "agw", "v1");
+        Runnable b = () -> existing(US, "bgw", "v1");
+        (reversed ? List.of(b, a) : List.of(a, b)).forEach(Runnable::run);
+
+        create(US);
+
+        assertEquals(List.of("https://agw.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @Test void mappingThatHoldsOneOfTheRegionsGatewaysGainsNothingThere() {
+        existing(US, "agw", "v1");
+        existing(US, "bgw", "v1");
+        held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", US);
+
+        var out = create(US);
+
+        assertEquals("[\"agw\",\"bgw\"]", result(out, 0).get("apiIds").toString());
+        var mapping = out.getAsJsonObject("mapping");
+        assertEquals(0, mapping.get("added").getAsInt());
+        assertEquals(1, mapping.get("gatewayCount").getAsInt());
+        assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    // The fields burp-mcp-server's CreationResult, RegionCreation and CreationMapping accept, and no others.
+    @Test void resultOfARunThatAddsNothingKeepsTheShapeBurpMcpServerChecks() {
+        existing(US, "agw", "v1");
+        existing(US, "bgw", "v1");
+        held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", US);
+
+        var out = create(US);
+
+        assertEquals(Set.of("targetUrl", "stageName", "state", "completed", "total", "elapsedSeconds", "results", "mapping"),
+                out.keySet());
+        assertEquals(Set.of("region", "status", "apiIds"), result(out, 0).keySet());
+        assertEquals(Set.of("domain", "added", "gatewayCount", "enabled", "effective"), out.getAsJsonObject("mapping").keySet());
+    }
+
+    @Test void mappingThatHoldsAnotherGatewayFromTheRegionGainsNothingThere() {
+        existing(US, "agw", "v1");
+        existing(EU, "west1", "v1");
+        held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", US);
+
+        var out = create(US, EU);
+
+        assertEquals("EXISTS", result(out, 0).get("status").getAsString());
+        var mapping = out.getAsJsonObject("mapping");
+        assertEquals(1, mapping.get("added").getAsInt());
+        assertEquals(2, mapping.get("gatewayCount").getAsInt());
+        assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1",
+                "https://west1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @Test void createdGatewayJoinsAMappingThatHoldsAnotherGatewayFromItsRegion() {
+        held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", US);
+
+        var out = create(US);
+
+        assertEquals("CREATED", result(out, 0).get("status").getAsString());
+        assertEquals(1, out.getAsJsonObject("mapping").get("added").getAsInt());
+        assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1",
+                "https://newuseast1.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+    }
+
     @Test void masterSwitchOffStaysOffAndTheNewMappingIsNotEffective() {
         existing(US, "east1", "prod");
         master = false;
@@ -151,7 +232,7 @@ class ExistingGatewayMappingTest {
     private JsonObject create(String... regions) { return create(true, regions); }
 
     private JsonObject create(boolean addToMapping, String... regions) {
-        var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
+        var creation = new GatewayCreation(inventory::creationPage, inventory::deployment, (t, r, s) -> {
             creates.add(r);
             String id = "new" + r.replace("-", "");
             existing(r, id, s);
@@ -160,12 +241,19 @@ class ExistingGatewayMappingTest {
         return JsonParser.parseString(creation.create(TARGET, "v1", regions, addToMapping, () -> true)).getAsJsonObject();
     }
 
-    private void existing(String region, String id, String... stageNames) {
+    private void existing(String region, String id, String... stageNames) { existing(region, id, Instant.EPOCH, stageNames); }
+
+    private void existing(String region, String id, Instant created, String... stageNames) {
         List<RestApi> list = new ArrayList<>(apis.getOrDefault(region, List.of()));
-        list.add(RestApi.builder().id(id).name(TARGET_NAME).createdDate(Instant.EPOCH).build());
+        list.add(RestApi.builder().id(id).name(TARGET_NAME).createdDate(created).build());
         apis.put(region, list);
         backends.put(id, TARGET + "/{proxy}");
         stages.put(id, List.of(stageNames));
+    }
+
+    // A gateway already in the target's mapping, as "Use gateway for mapping" puts it there.
+    private void held(String url, String region) {
+        domains.computeIfAbsent(DOMAIN, DomainConfig::new).addGateway(new GatewayConfig(url, region));
     }
 
     private List<String> mappedUrls() {
@@ -179,6 +267,11 @@ class ExistingGatewayMappingTest {
         Account(String region) { this.region = region; }
         public GetRestApisResponse getRestApis(GetRestApisRequest req) {
             return GetRestApisResponse.builder().items(apis.getOrDefault(region, List.of())).build();
+        }
+        public GetRestApiResponse getRestApi(GetRestApiRequest req) {
+            var api = apis.getOrDefault(region, List.of()).stream().filter(a -> a.id().equals(req.restApiId())).findFirst()
+                    .orElseThrow(() -> NotFoundException.builder().statusCode(404).build());
+            return GetRestApiResponse.builder().id(api.id()).name(api.name()).createdDate(api.createdDate()).build();
         }
         public GetResourcesResponse getResources(GetResourcesRequest req) {
             return GetResourcesResponse.builder().items(Resource.builder().id("root").path("/").build(),

@@ -9,6 +9,7 @@ import software.amazon.awssdk.core.exception.SdkClientException;
 import javax.management.MBeanServerFactory;
 import javax.management.ObjectName;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -58,7 +59,8 @@ class GatewayCreationTest {
             var pages = pagesByRegion.get(region);
             if (pages == null) throw new IllegalStateException("AccessDenied");
             return pages.get(position.isEmpty() ? 0 : Integer.parseInt(position));
-        }, (region, apiId) -> stageUrls.get(region + "/" + apiId), (t, r, s) -> creator.create(t, r, s), (target, gateways, active) -> {
+        }, (region, apiId) -> new GatewayCreation.Deployment(Instant.EPOCH, stageUrls.get(region + "/" + apiId)),
+                (t, r, s) -> creator.create(t, r, s), (target, gateways, active) -> {
             mapped.set(gateways);
             var m = new JsonObject();
             m.addProperty("domain", "app.example.invalid");
@@ -155,7 +157,7 @@ class GatewayCreationTest {
         pagesByRegion.put(US, List.of(page(US, "COMPLETE", null, "abc123=MATCH")));
         stageUrls.put(US + "/abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/");
         var out = create(true, US, EU);
-        assertEquals(List.of(new GatewayCreation.DeployedGateway(US, "abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/"),
+        assertEquals(List.of(new GatewayCreation.DeployedGateway(US, "abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/", true),
                 new GatewayCreation.DeployedGateway(EU, "ideuwest1", "https://x.execute-api.eu-west-1.amazonaws.com/v1/")), mapped.get());
         assertEquals(2, out.getAsJsonObject("mapping").get("added").getAsInt());
         assertFalse(result(out, 0).has("proxyUrl"), "An EXISTS result keeps its shape");

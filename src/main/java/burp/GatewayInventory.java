@@ -327,15 +327,16 @@ public final class GatewayInventory {
     }
 
     /**
-     * The URL the rotator routes through for a REST API in a region of the connected partition: its deployed stage,
-     * in the form a created gateway reports. Null when the API has no stage.
+     * A REST API in a region of the connected partition: when it was created, and the URL the rotator routes through,
+     * its deployed stage in the form a created gateway reports. The URL is null when the API has no stage.
      */
-    String proxyUrl(String region, String apiId) {
+    GatewayCreation.Deployment deployment(String region, String apiId) {
         if (region == null || !supported.get("REST").contains(region)) {
             throw new IllegalArgumentException("Supply a REST API region of the connected AWS partition.");
         }
         try (ApiGatewayClient client = restClient.apply(Region.of(region))) {
-            return stageUrl(client, region, apiId);
+            var api = client.getRestApi(GetRestApiRequest.builder().restApiId(apiId).build());
+            return new GatewayCreation.Deployment(api.createdDate(), stageUrl(client, region, apiId));
         }
     }
 

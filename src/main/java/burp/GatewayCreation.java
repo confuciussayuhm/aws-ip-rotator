@@ -6,8 +6,10 @@ import com.google.gson.JsonParser;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -45,11 +47,21 @@ final class GatewayCreation {
         }
     }
 
-    /** A gateway for the target's mapping: created by this job, or already there and reached through its deployed stage. */
-    record DeployedGateway(String region, String apiId, String proxyUrl) {}
+    /**
+     * A gateway for the target's mapping: created by this job, or existing (already there) and reached through its
+     * deployed stage.
+     */
+    record DeployedGateway(String region, String apiId, String proxyUrl, boolean existing) {
+        /** A gateway this job created. */
+        DeployedGateway(String region, String apiId, String proxyUrl) { this(region, apiId, proxyUrl, false); }
+    }
     interface Pages { String read(String region, String position, String target); }
-    /** The proxy URL of a REST API's deployed stage, in the form a created gateway reports; null when it has none. */
-    interface Stages { String proxyUrl(String region, String apiId); }
+    /**
+     * An existing REST API as the mapping step chooses it: when it was created, and the proxy URL of its deployed stage
+     * in the form a created gateway reports, null when it has none.
+     */
+    record Deployment(Instant createdDate, String proxyUrl) {}
+    interface Stages { Deployment deployment(String region, String apiId); }
     interface Creator { DeployedGateway create(String targetUrl, String region, String stageName) throws Exception; }
     interface Mapper { JsonObject add(String targetUrl, List<DeployedGateway> gateways, BooleanSupplier active); }
 
@@ -170,18 +182,25 @@ final class GatewayCreation {
         }
     }
 
-    // The first of the region's existing gateways that has a deployed stage; one per region, so a rerun picks the same one.
+    // The oldest of the region's existing gateways that has a deployed stage, the lowest API id among equally old ones:
+    // the same one whatever order AWS lists them in, and one per region, so a rerun picks the same one.
     private DeployedGateway deployed(String region, List<String> apiIds, BooleanSupplier active) {
+        record Candidate(String apiId, Deployment deployment) {}
+        List<Candidate> candidates = new ArrayList<>();
         for (String apiId : apiIds) {
             if (!active.getAsBoolean()) return null;
             try {
-                String proxyUrl = stages.proxyUrl(region, apiId);
-                if (proxyUrl != null) return new DeployedGateway(region, apiId, proxyUrl);
+                Deployment d = stages.deployment(region, apiId);
+                if (d != null && d.proxyUrl() != null) candidates.add(new Candidate(apiId, d));
             } catch (RuntimeException e) {
-                // Stages that cannot be read count as none: that gateway stays out of the mapping.
+                // A gateway that cannot be read counts as undeployed: it stays out of the mapping.
             }
         }
-        return null;
+        return candidates.stream()
+                .min(Comparator.comparing((Candidate c) -> c.deployment().createdDate(), Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(Candidate::apiId))
+                .map(c -> new DeployedGateway(region, c.apiId(), c.deployment().proxyUrl(), true))
+                .orElse(null);
     }
 
     private JsonObject addToMapping(String targetUrl, List<DeployedGateway> created, BooleanSupplier active) {

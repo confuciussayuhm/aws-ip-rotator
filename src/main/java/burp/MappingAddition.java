@@ -27,8 +27,10 @@ final class MappingAddition {
     }
 
     /**
-     * A missing mapping is created, enabled. A gateway whose URL the mapping already holds is not added again, so
-     * added counts only new gateways and gatewayCount what the mapping holds. The master switch is only read.
+     * A missing mapping is created, enabled. A gateway whose URL the mapping already holds is not added again, and an
+     * existing gateway is not added to a mapping that already holds a gateway from its region: the operator's choice
+     * for that region stands. So added counts only new gateways and gatewayCount what the mapping holds. The master
+     * switch is only read.
      */
     static Result add(Map<String, DomainConfig> domains, String targetUrl, List<GatewayCreation.DeployedGateway> gateways,
             boolean masterEnabled) {
@@ -38,9 +40,14 @@ final class MappingAddition {
         DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
         int before = dc.getGatewayCount();
         for (GatewayCreation.DeployedGateway g : gateways) {
+            if (g.existing() && holdsRegion(dc, g.region())) continue;
             dc.addGateway(new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()));
         }
         int count = dc.getGatewayCount();
         return new Result(key, count - before, count, dc.isEnabled(), dc.isEffective(masterEnabled));
+    }
+
+    private static boolean holdsRegion(DomainConfig dc, String region) {
+        return dc.getGateways().stream().anyMatch(held -> region.equals(held.getRegion()));
     }
 }
