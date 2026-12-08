@@ -1414,29 +1414,76 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
-     * Custom dialog for gateway creation with region selection
+     * A modal dialog that creates gateways: a stage name, and one region or several. Each subclass lays out the fields;
+     * this class reads them back and opens them as they were last used.
      */
-    private static class GatewayCreationDialog extends JDialog {
-        private JTextField urlField;
-        private JTextField stageNameField;
-        private JCheckBox multiRegionCheckbox;
-        private JComboBox<String> singleRegionCombo;
-        private JPanel regionSelectionPanel;
-        private Map<String, JCheckBox> regionCheckboxes;
-        private boolean confirmed = false;
-
+    private abstract static class GatewayChoicesDialog extends JDialog {
         // Common AWS regions
-        private static final String[] COMMON_REGIONS = {
+        static final String[] COMMON_REGIONS = {
             "us-east-1", "us-east-2", "us-west-1", "us-west-2",
             "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1",
             "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-southeast-1", "ap-southeast-2",
             "ca-central-1", "sa-east-1"
         };
 
-        public GatewayCreationDialog(JPanel parent, GatewayChoices last) {
-            super(SwingUtilities.getWindowAncestor(parent), "Create AWS IP Rotator Gateway", Dialog.ModalityType.APPLICATION_MODAL);
+        JTextField stageNameField;
+        JCheckBox multiRegionCheckbox;
+        JComboBox<String> singleRegionCombo;
+        final Map<String, JCheckBox> regionCheckboxes = new HashMap<>();
 
-            regionCheckboxes = new HashMap<>();
+        GatewayChoicesDialog(JPanel parent, String title) {
+            super(SwingUtilities.getWindowAncestor(parent), title, Dialog.ModalityType.APPLICATION_MODAL);
+        }
+
+        /**
+         * Opens in multi-region mode when last was: the box ticked, the one-region combo hidden and multiRegionOnly, the
+         * region checkboxes and their Select All, shown.
+         */
+        void openAs(GatewayChoices last, JComponent... multiRegionOnly) {
+            if (!last.multiRegion()) return;
+            multiRegionCheckbox.setSelected(true);
+            singleRegionCombo.setVisible(false);
+            for (JComponent c : multiRegionOnly) c.setVisible(true);
+        }
+
+        public String getStageName() {
+            return stageNameField.getText().trim();
+        }
+
+        public List<String> getSelectedRegions() {
+            List<String> regions = new ArrayList<>();
+            if (multiRegionCheckbox.isSelected()) {
+                for (Map.Entry<String, JCheckBox> entry : regionCheckboxes.entrySet()) {
+                    if (entry.getValue().isSelected()) {
+                        regions.add(entry.getKey());
+                    }
+                }
+            } else {
+                regions.add((String) singleRegionCombo.getSelectedItem());
+            }
+            return regions;
+        }
+
+        /** What the dialog opens with next time; the ticked regions are kept in single-region mode too. */
+        GatewayChoices choices() {
+            List<String> ticked = new ArrayList<>();
+            for (String region : COMMON_REGIONS) if (regionCheckboxes.get(region).isSelected()) ticked.add(region);
+            return new GatewayChoices(getStageName(), multiRegionCheckbox.isSelected(),
+                    (String) singleRegionCombo.getSelectedItem(), ticked);
+        }
+    }
+
+    /**
+     * Custom dialog for gateway creation with region selection
+     */
+    private static class GatewayCreationDialog extends GatewayChoicesDialog {
+        private JTextField urlField;
+        private JPanel regionSelectionPanel;
+        private boolean confirmed = false;
+
+        public GatewayCreationDialog(JPanel parent, GatewayChoices last) {
+            super(parent, "Create AWS IP Rotator Gateway");
+
             initComponents(last);
             pack();
             setLocationRelativeTo(parent);
@@ -1524,12 +1571,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 scrollPane.setVisible(multiRegion);
                 pack();
             });
-            if (last.multiRegion()) {
-                multiRegionCheckbox.setSelected(true);
-                singleRegionCombo.setVisible(false);
-                selectAllCheckbox.setVisible(true);
-                scrollPane.setVisible(true);
-            }
+            openAs(last, selectAllCheckbox, scrollPane);
 
             add(contentPanel, BorderLayout.CENTER);
 
@@ -1584,63 +1626,23 @@ public class AwsIpRotatorExtension implements BurpExtension {
         public String getTargetUrl() {
             return urlField.getText();
         }
-
-        public String getStageName() {
-            return stageNameField.getText().trim();
-        }
-
-        public List<String> getSelectedRegions() {
-            List<String> regions = new ArrayList<>();
-            if (multiRegionCheckbox.isSelected()) {
-                // Get all checked regions
-                for (Map.Entry<String, JCheckBox> entry : regionCheckboxes.entrySet()) {
-                    if (entry.getValue().isSelected()) {
-                        regions.add(entry.getKey());
-                    }
-                }
-            } else {
-                // Get single selected region
-                regions.add((String) singleRegionCombo.getSelectedItem());
-            }
-            return regions;
-        }
-
-        /** What the dialog opens with next time; the ticked regions are kept in single-region mode too. */
-        GatewayChoices choices() {
-            List<String> ticked = new ArrayList<>();
-            for (String region : COMMON_REGIONS) if (regionCheckboxes.get(region).isSelected()) ticked.add(region);
-            return new GatewayChoices(getStageName(), multiRegionCheckbox.isSelected(),
-                    (String) singleRegionCombo.getSelectedItem(), ticked);
-        }
     }
 
     /**
      * Modal dialog for mass gateway setup from context menu
      */
-    private static class MassGatewaySetupDialog extends JDialog {
+    private static class MassGatewaySetupDialog extends GatewayChoicesDialog {
         private boolean confirmed = false;
-        private JTextField stageNameField;
-        private JCheckBox multiRegionCheckbox;
-        private JComboBox<String> singleRegionCombo;
         private JPanel regionSelectionPanel;
-        private Map<String, JCheckBox> regionCheckboxes;
         private DefaultTableModel hostTableModel;
         private List<MassSetupHosts.Host> allHosts;
         private Set<String> existingDomains;
 
-        private static final String[] COMMON_REGIONS = {
-            "us-east-1", "us-east-2", "us-west-1", "us-west-2",
-            "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1",
-            "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-southeast-1", "ap-southeast-2",
-            "ca-central-1", "sa-east-1"
-        };
-
         public MassGatewaySetupDialog(JPanel parent, List<MassSetupHosts.Host> hosts, Set<String> existingDomains,
                                       GatewayChoices last) {
-            super(SwingUtilities.getWindowAncestor(parent), "Mass Gateway Setup", Dialog.ModalityType.APPLICATION_MODAL);
+            super(parent, "Mass Gateway Setup");
             this.allHosts = hosts;
             this.existingDomains = existingDomains;
-            this.regionCheckboxes = new HashMap<>();
             initComponents(last);
             pack();
             setMinimumSize(new Dimension(640, 520));
@@ -1784,12 +1786,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 revalidate();
                 repaint();
             });
-            if (last.multiRegion()) {
-                multiRegionCheckbox.setSelected(true);
-                singleRegionCombo.setVisible(false);
-                selectAllRegions.setVisible(true);
-                regionScrollPane.setVisible(true);
-            }
+            openAs(last, selectAllRegions, regionScrollPane);
 
             // Draggable vertical split: domains on top, settings/regions below. Lets the user
             // expand the domains list (it was previously capped and unresizable).
@@ -1852,10 +1849,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
             return confirmed;
         }
 
-        public String getStageName() {
-            return stageNameField.getText().trim();
-        }
-
         public List<MassSetupHosts.Host> getSelectedHosts() {
             List<MassSetupHosts.Host> selected = new ArrayList<>();
             for (int i = 0; i < hostTableModel.getRowCount(); i++) {
@@ -1865,28 +1858,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 }
             }
             return selected;
-        }
-
-        public List<String> getSelectedRegions() {
-            List<String> regions = new ArrayList<>();
-            if (multiRegionCheckbox.isSelected()) {
-                for (Map.Entry<String, JCheckBox> entry : regionCheckboxes.entrySet()) {
-                    if (entry.getValue().isSelected()) {
-                        regions.add(entry.getKey());
-                    }
-                }
-            } else {
-                regions.add((String) singleRegionCombo.getSelectedItem());
-            }
-            return regions;
-        }
-
-        /** What the dialog opens with next time; the ticked regions are kept in single-region mode too. */
-        GatewayChoices choices() {
-            List<String> ticked = new ArrayList<>();
-            for (String region : COMMON_REGIONS) if (regionCheckboxes.get(region).isSelected()) ticked.add(region);
-            return new GatewayChoices(getStageName(), multiRegionCheckbox.isSelected(),
-                    (String) singleRegionCombo.getSelectedItem(), ticked);
         }
     }
 
