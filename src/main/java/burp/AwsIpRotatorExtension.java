@@ -60,6 +60,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private Logging logging;
     private AwsIpRotatorConfig config;
     private AwsIpRotatorManager awsManager;
+    private ProjectSettings settings;
+    private AwsSession session;
     private final GatewayAdministration gatewayAdmin = new GatewayAdministration();
     private boolean bridgeRegistered;
     private JCheckBox allowMcp;
@@ -82,6 +84,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Load persisted domain mappings from Burp project
         loadDomainMappings();
+
+        // The AWS Configuration settings and MCP opt-ins this project saved; the tabs fill from them as they are built.
+        settings = new ProjectSettings(api.persistence().extensionData(), PersistedObject::persistedObject);
+        session = new AwsSession(settings, AwsIpRotatorManager::connect, AwsIpRotatorExtension::inBackground,
+                SwingUtilities::invokeLater, logging::logToOutput, logging::logToError);
+        api.extension().registerUnloadingHandler(session::close);
 
         // Register HTTP handler
         api.http().registerHttpHandler(new AwsIpRotatorHttpHandler());
@@ -140,6 +148,27 @@ public class AwsIpRotatorExtension implements BurpExtension {
         }
         return new GatewayProbe.Reply(response.statusCode(), awsError, contentType, response.body().length(), response.bodyToString(),
                 relayed);
+    }
+
+    // Off Burp's loading thread, so a slow AWS answer does not hold up the extension loading.
+    private static void inBackground(Runnable task) {
+        Thread thread = new Thread(task, "AWS IP Rotator: connect with the project's saved login");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    // On the EDT: the connection the project's saved login made as it opened.
+    private void useSavedConnection(AwsIpRotatorManager manager, boolean gatewayAdministration) {
+        if (unloaded) {
+            manager.close();
+            return;
+        }
+        awsManager = manager;
+        allowMcp.setEnabled(bridgeRegistered);
+        if (gatewayAdministration && bridgeRegistered) {
+            allowMcp.setSelected(true);
+            enableGatewayAdministration(manager);
+        }
     }
 
     private void enableGatewayAdministration(AwsIpRotatorManager manager) {
@@ -383,8 +412,16 @@ public class AwsIpRotatorExtension implements BurpExtension {
         });
         JCheckBox mappingAccess = new JCheckBox("Allow MCP to list and change mappings");
         mappingAccess.setEnabled(bridgeRegistered);
-        mappingAccess.addActionListener(e -> gatewayAdmin.setMappingAccess(mappingAccess.isSelected() && !unloaded
-                ? new MappingAccess(config.mappings, () -> config.enabled, mappingsTableModel) : null));
+        mappingAccess.addActionListener(e -> {
+            settings.saveMappingAccess(mappingAccess.isSelected());
+            gatewayAdmin.setMappingAccess(mappingAccess.isSelected() && !unloaded
+                    ? new MappingAccess(config.mappings, () -> config.enabled, mappingsTableModel) : null);
+        });
+        // Ticked in the project as it was saved, it is ticked again as the project opens.
+        if (bridgeRegistered && settings.mappingAccess()) {
+            mappingAccess.setSelected(true);
+            gatewayAdmin.setMappingAccess(new MappingAccess(config.mappings, () -> config.enabled, mappingsTableModel));
+        }
         topPanel.add(mappingAccess);
 
         JTable domainsTable = new JTable(mappingsTableModel) {
@@ -1024,20 +1061,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
         gbc.anchor = GridBagConstraints.CENTER;
         JButton connectButton = new JButton("Test Connection to AWS");
         connectButton.addActionListener(e -> {
-            gatewayAdmin.disable();
-            allowMcp.setSelected(false);
-            allowMcp.setEnabled(false);
-            awsManager = null;
-            AwsIpRotatorManager candidate = new AwsIpRotatorManager();
-            boolean success = false;
-            int authMethod = authMethodCombo.getSelectedIndex();
             String region = (String) regionCombo.getSelectedItem();
-
-            switch (authMethod) {
-                case 0: // Default
-                    success = candidate.initializeWithDefaultCredentials(region);
-                    break;
-                case 1: // Profile
+            AwsLogin login;
+            switch (AwsLogin.Method.values()[authMethodCombo.getSelectedIndex()]) {
+                case PROFILE -> {
                     String profile = profileField.getText().trim();
                     if (profile.isEmpty()) {
                         JOptionPane.showMessageDialog(mainPanel,
@@ -1046,9 +1073,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             JOptionPane.ERROR_MESSAGE);
                         return;
                     }
-                    success = candidate.initializeWithProfile(profile, region);
-                    break;
-                case 2: // Keys
+                    login = AwsLogin.profile(profile, region);
+                }
+                case ACCESS_KEY -> {
                     String accessKey = accessKeyField.getText().trim();
                     String secretKey = new String(secretKeyField.getPassword()).trim();
                     if (accessKey.isEmpty() || secretKey.isEmpty()) {
@@ -1058,25 +1085,32 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             JOptionPane.ERROR_MESSAGE);
                         return;
                     }
-                    success = candidate.initializeWithCredentials(accessKey, secretKey, region);
-                    break;
+                    login = AwsLogin.accessKey(accessKey, secretKey, region);
+                }
+                default -> login = AwsLogin.defaultCredentials(region);
             }
 
-            if (success) {
-                awsManager = candidate;
-                allowMcp.setEnabled(bridgeRegistered && !unloaded);
-                logging.logToOutput("Successfully connected to AWS in region: " + region);
+            gatewayAdmin.disable();
+            allowMcp.setSelected(false);
+            allowMcp.setEnabled(false);
+            awsManager = null;
+            try {
+                // Saves the login in the project when it connects; a failed test leaves the saved one.
+                awsManager = session.test(login);
+            } catch (Exception failure) {
+                logging.logToError("Failed to connect to AWS: " + failure.getMessage());
                 JOptionPane.showMessageDialog(mainPanel,
-                    "Successfully connected to AWS!",
-                    "Success",
-                    JOptionPane.INFORMATION_MESSAGE);
-            } else {
-                logging.logToError("Failed to connect to AWS: " + candidate.getLastError());
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Failed to connect: " + candidate.getLastError(),
+                    "Failed to connect: " + failure.getMessage(),
                     "Error",
                     JOptionPane.ERROR_MESSAGE);
+                return;
             }
+            allowMcp.setEnabled(bridgeRegistered && !unloaded);
+            logging.logToOutput("Successfully connected to AWS in region: " + region);
+            JOptionPane.showMessageDialog(mainPanel,
+                "Successfully connected to AWS!",
+                "Success",
+                JOptionPane.INFORMATION_MESSAGE);
         });
         panel.add(connectButton, gbc);
 
@@ -1084,10 +1118,22 @@ public class AwsIpRotatorExtension implements BurpExtension {
         allowMcp = new JCheckBox("Allow MCP gateway inventory, creation and cleanup");
         allowMcp.setEnabled(false);
         allowMcp.addActionListener(e -> {
+            settings.saveGatewayAdministration(allowMcp.isSelected());
             if (allowMcp.isSelected() && awsManager != null && !unloaded) enableGatewayAdministration(awsManager);
             else gatewayAdmin.disable();
         });
         panel.add(allowMcp, gbc);
+
+        // The login this project saved fills the tab, and connects in the background; the box above comes on once it has.
+        AwsLogin saved = session.reopen(this::useSavedConnection);
+        if (saved != null) {
+            // The tab lists the methods in AwsLogin.Method's order.
+            authMethodCombo.setSelectedIndex(saved.method().ordinal());
+            if (saved.profile() != null) profileField.setText(saved.profile());
+            if (saved.accessKey() != null) accessKeyField.setText(saved.accessKey());
+            if (saved.secretKey() != null) secretKeyField.setText(saved.secretKey());
+            regionCombo.setSelectedItem(saved.region());
+        }
 
         // Instructions
         gbc.gridy = 8;
@@ -1109,7 +1155,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
             "2. Select your AWS region (used for connection testing only)\n" +
             "   Note: The extension queries ALL regions when listing/managing gateways\n\n" +
             "3. Click 'Test Connection to AWS' to verify your credentials\n" +
-            "   Note: Credentials are not stored, only tested\n\n" +
+            "   Note: Once a test connects, the Burp project saves these settings, the secret key in plain text,\n" +
+            "   and connects with them again when the project opens. Sharing the project file shares the key.\n\n" +
             "4. Go to the 'AWS Gateways' tab to manage AWS IP Rotator gateways\n" +
             "   - 'Refresh List' shows gateways from ALL AWS regions\n" +
             "   - 'Create Gateway' lets you create in single or multiple regions\n\n" +
@@ -1215,7 +1262,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         var manager = awsManager;
         // Show custom dialog for gateway creation
-        GatewayCreationDialog dialog = new GatewayCreationDialog(mainPanel);
+        GatewayCreationDialog dialog = new GatewayCreationDialog(mainPanel, settings.choices(GatewayChoices.Dialog.CREATE_GATEWAY));
         dialog.setVisible(true);
 
         if (dialog.isConfirmed()) {
@@ -1237,6 +1284,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             String targetUrl = target.withoutPath().url();
             String dropped = droppedPath(target);
             if (dropped != null) logging.logToOutput("Create Gateway: " + dropped);
+            settings.saveChoices(GatewayChoices.Dialog.CREATE_GATEWAY, dialog.choices());
 
             logging.logToOutput("Creating gateways in " + selectedRegions.size() + " region(s) (parallel execution)...");
 
@@ -1368,16 +1416,16 @@ public class AwsIpRotatorExtension implements BurpExtension {
             "ca-central-1", "sa-east-1"
         };
 
-        public GatewayCreationDialog(JPanel parent) {
+        public GatewayCreationDialog(JPanel parent, GatewayChoices last) {
             super(SwingUtilities.getWindowAncestor(parent), "Create AWS IP Rotator Gateway", Dialog.ModalityType.APPLICATION_MODAL);
 
             regionCheckboxes = new HashMap<>();
-            initComponents();
+            initComponents(last);
             pack();
             setLocationRelativeTo(parent);
         }
 
-        private void initComponents() {
+        private void initComponents(GatewayChoices last) {
             setLayout(new BorderLayout(10, 10));
 
             JPanel contentPanel = new JPanel(new GridBagLayout());
@@ -1398,7 +1446,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             gbc.gridx = 0; gbc.gridy = 1; gbc.gridwidth = 1;
             contentPanel.add(new JLabel("Stage Name:"), gbc);
 
-            stageNameField = new JTextField("v1", 20);
+            stageNameField = new JTextField(last.stage(), 20);
             stageNameField.setToolTipText("AWS API Gateway stage name (e.g., v1, v2, release, alpha)");
             gbc.gridx = 1; gbc.gridy = 1; gbc.gridwidth = 2;
             contentPanel.add(stageNameField, gbc);
@@ -1413,7 +1461,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             contentPanel.add(new JLabel("Region:"), gbc);
 
             singleRegionCombo = new JComboBox<>(COMMON_REGIONS);
-            singleRegionCombo.setSelectedItem("us-east-1");
+            singleRegionCombo.setSelectedItem(last.region());
             gbc.gridx = 1; gbc.gridy = 3; gbc.gridwidth = 2;
             contentPanel.add(singleRegionCombo, gbc);
 
@@ -1422,7 +1470,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             regionSelectionPanel.setBorder(BorderFactory.createTitledBorder("Select Regions"));
 
             for (String region : COMMON_REGIONS) {
-                JCheckBox cb = new JCheckBox(region);
+                JCheckBox cb = new JCheckBox(region, last.regions().contains(region));
                 regionCheckboxes.put(region, cb);
                 regionSelectionPanel.add(cb);
             }
@@ -1459,6 +1507,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 scrollPane.setVisible(multiRegion);
                 pack();
             });
+            if (last.multiRegion()) {
+                multiRegionCheckbox.setSelected(true);
+                singleRegionCombo.setVisible(false);
+                selectAllCheckbox.setVisible(true);
+                scrollPane.setVisible(true);
+            }
 
             add(contentPanel, BorderLayout.CENTER);
 
@@ -1533,6 +1587,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
             }
             return regions;
         }
+
+        /** What the dialog opens with next time; the ticked regions are kept in single-region mode too. */
+        GatewayChoices choices() {
+            List<String> ticked = new ArrayList<>();
+            for (String region : COMMON_REGIONS) if (regionCheckboxes.get(region).isSelected()) ticked.add(region);
+            return new GatewayChoices(getStageName(), multiRegionCheckbox.isSelected(),
+                    (String) singleRegionCombo.getSelectedItem(), ticked);
+        }
     }
 
     /**
@@ -1556,18 +1618,19 @@ public class AwsIpRotatorExtension implements BurpExtension {
             "ca-central-1", "sa-east-1"
         };
 
-        public MassGatewaySetupDialog(JPanel parent, List<MassSetupHosts.Host> hosts, Set<String> existingDomains) {
+        public MassGatewaySetupDialog(JPanel parent, List<MassSetupHosts.Host> hosts, Set<String> existingDomains,
+                                      GatewayChoices last) {
             super(SwingUtilities.getWindowAncestor(parent), "Mass Gateway Setup", Dialog.ModalityType.APPLICATION_MODAL);
             this.allHosts = hosts;
             this.existingDomains = existingDomains;
             this.regionCheckboxes = new HashMap<>();
-            initComponents();
+            initComponents(last);
             pack();
             setMinimumSize(new Dimension(640, 520));
             setLocationRelativeTo(parent);
         }
 
-        private void initComponents() {
+        private void initComponents(GatewayChoices last) {
             setLayout(new BorderLayout(10, 10));
 
             JPanel contentPanel = new JPanel(new BorderLayout(10, 10));
@@ -1646,7 +1709,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             gbc.gridx = 0; gbc.gridy = 0; gbc.gridwidth = 1;
             settingsPanel.add(new JLabel("Stage Name:"), gbc);
 
-            stageNameField = new JTextField("v1", 20);
+            stageNameField = new JTextField(last.stage(), 20);
             stageNameField.setToolTipText("AWS API Gateway stage name (e.g., v1, v2, release, alpha)");
             gbc.gridx = 1; gbc.gridy = 0; gbc.gridwidth = 2;
             settingsPanel.add(stageNameField, gbc);
@@ -1661,7 +1724,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             settingsPanel.add(new JLabel("Region:"), gbc);
 
             singleRegionCombo = new JComboBox<>(COMMON_REGIONS);
-            singleRegionCombo.setSelectedItem("us-east-1");
+            singleRegionCombo.setSelectedItem(last.region());
             gbc.gridx = 1; gbc.gridy = 2; gbc.gridwidth = 2;
             settingsPanel.add(singleRegionCombo, gbc);
 
@@ -1670,7 +1733,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             regionSelectionPanel.setBorder(BorderFactory.createTitledBorder("Select Regions"));
 
             for (String region : COMMON_REGIONS) {
-                JCheckBox cb = new JCheckBox(region);
+                JCheckBox cb = new JCheckBox(region, last.regions().contains(region));
                 regionCheckboxes.put(region, cb);
                 regionSelectionPanel.add(cb);
             }
@@ -1704,6 +1767,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 revalidate();
                 repaint();
             });
+            if (last.multiRegion()) {
+                multiRegionCheckbox.setSelected(true);
+                singleRegionCombo.setVisible(false);
+                selectAllRegions.setVisible(true);
+                regionScrollPane.setVisible(true);
+            }
 
             // Draggable vertical split: domains on top, settings/regions below. Lets the user
             // expand the domains list (it was previously capped and unresizable).
@@ -1794,6 +1863,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
             }
             return regions;
         }
+
+        /** What the dialog opens with next time; the ticked regions are kept in single-region mode too. */
+        GatewayChoices choices() {
+            List<String> ticked = new ArrayList<>();
+            for (String region : COMMON_REGIONS) if (regionCheckboxes.get(region).isSelected()) ticked.add(region);
+            return new GatewayChoices(getStageName(), multiRegionCheckbox.isSelected(),
+                    (String) singleRegionCombo.getSelectedItem(), ticked);
+        }
     }
 
     /**
@@ -1875,13 +1952,15 @@ public class AwsIpRotatorExtension implements BurpExtension {
         }
 
         // Show mass gateway setup dialog
-        MassGatewaySetupDialog dialog = new MassGatewaySetupDialog(mainPanel, setup.hosts(), existingDomains);
+        MassGatewaySetupDialog dialog = new MassGatewaySetupDialog(mainPanel, setup.hosts(), existingDomains,
+                settings.choices(GatewayChoices.Dialog.MASS_SETUP));
         dialog.setVisible(true);
 
         if (dialog.isConfirmed()) {
             List<MassSetupHosts.Host> selectedHosts = dialog.getSelectedHosts();
             String stageName = dialog.getStageName();
             List<String> selectedRegions = dialog.getSelectedRegions();
+            settings.saveChoices(GatewayChoices.Dialog.MASS_SETUP, dialog.choices());
             executeMassGatewaySetup(selectedHosts, setup.skipped(), stageName, selectedRegions);
         }
     }

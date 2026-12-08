@@ -637,6 +637,23 @@ public class AwsIpRotatorManager {
     }
 
     /**
+     * Connects to AWS with a login.
+     *
+     * @throws IllegalStateException saying why it could not connect
+     */
+    static AwsIpRotatorManager connect(AwsLogin login) {
+        AwsIpRotatorManager manager = new AwsIpRotatorManager();
+        boolean connected = switch (login.method()) {
+            case DEFAULT_CREDENTIALS -> manager.initializeWithDefaultCredentials(login.region());
+            case PROFILE -> manager.initializeWithProfile(login.profile(), login.region());
+            case ACCESS_KEY -> manager.initializeWithCredentials(login.accessKey(), login.secretKey(), login.region());
+        };
+        if (connected) return manager;
+        manager.close();
+        throw new IllegalStateException(manager.getLastError());
+    }
+
+    /**
      * Get the last error message
      */
     public String getLastError() {
