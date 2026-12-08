@@ -36,7 +36,7 @@ final class MappingAddition {
         int before = dc.getGatewayCount();
         for (GatewayCreation.DeployedGateway g : gateways) {
             if (dc.holdsGatewayFrom(g.region())) continue;
-            domains.addGateway(dc.getDomain(), new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()));
+            domains.addGateway(dc.getDomain(), new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()), target);
         }
         int count = dc.getGatewayCount();
         return new Result(dc.getDomain(), count - before, count, dc.isEnabled(), dc.isEffective(masterEnabled));

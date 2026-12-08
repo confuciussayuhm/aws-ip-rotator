@@ -752,23 +752,33 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int[] selectedRows = gatewaysTable.getSelectedRows();
             if (selectedRows.length > 0) {
                 int addedCount = 0;
+                List<String> notAdded = new ArrayList<>();
                 for (int viewRow : selectedRows) {
                     // Convert view row to model row (important when table is sorted)
                     int modelRow = gatewaysTable.convertRowIndexToModel(viewRow);
                     String targetUrl = (String) gatewaysTableModel.getValueAt(modelRow, 2);
                     String proxyUrl = (String) gatewaysTableModel.getValueAt(modelRow, 3);
-                    useGatewayForMapping(targetUrl, proxyUrl);
-                    addedCount++;
+                    try {
+                        useGatewayForMapping(targetUrl, proxyUrl);
+                        addedCount++;
+                    } catch (IllegalArgumentException ex) {
+                        notAdded.add(ex.getMessage());
+                    }
                 }
+                if (addedCount > 0) saveDomainMappings();
 
-                // Show single success message for all added gateways
-                String message = addedCount == 1
-                    ? "Added 1 gateway to domain mappings"
-                    : String.format("Added %d gateways to domain mappings", addedCount);
+                // One message for every selected gateway
+                StringBuilder message = new StringBuilder(addedCount == 1
+                    ? "Added 1 gateway to domain mappings."
+                    : String.format("Added %d gateways to domain mappings.", addedCount));
+                if (!notAdded.isEmpty()) {
+                    message.append("\n\nNot added:");
+                    for (String reason : notAdded) message.append("\n- ").append(reason);
+                }
                 JOptionPane.showMessageDialog(mainPanel,
-                    message,
-                    "Success",
-                    JOptionPane.INFORMATION_MESSAGE);
+                    message.toString(),
+                    notAdded.isEmpty() ? "Success" : "Some gateways not added",
+                    notAdded.isEmpty() ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
             } else {
                 JOptionPane.showMessageDialog(mainPanel,
                     "Please select at least one gateway to use",
@@ -1766,35 +1776,32 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
-     * Use selected gateway for domain mapping
+     * Adds a listed gateway to the mapping of its target's host, through the store's check on its target. The caller
+     * saves the mappings.
+     *
+     * @throws IllegalArgumentException saying why the gateway was not added: its target is no HTTP(S) URL, or it was
+     *         made for a path of its host
      */
     private void useGatewayForMapping(String targetUrl, String proxyUrl) {
+        proxyUrl = GatewayConfig.mappingUrl(proxyUrl);
+        Target target;
         try {
-            URL url = new URL(targetUrl);
-            String domain = url.getHost();
+            target = Target.parseBackend(targetUrl);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(proxyUrl + ": its target " + targetUrl + " is no HTTP(S) URL a mapping can name.");
+        }
+        String domain = target.host();
+        String region = extractRegionFromUrl(proxyUrl);
 
-            proxyUrl = GatewayConfig.mappingUrl(proxyUrl);
-
-            // Extract region from proxy URL
-            String region = extractRegionFromUrl(proxyUrl);
-
-            // The host's mapping, whatever case the target URL writes the host in
-            boolean isNewDomain = config.mappings.find(domain) == null;
-            config.mappings.addGateway(domain, new GatewayConfig(proxyUrl, region));
-            DomainConfig dc = config.mappings.find(domain);
-            mappingsTableModel.show(dc);
-            if (isNewDomain) {
-                logging.logToOutput("Created domain " + dc.getDomain() + " and added gateway: " + proxyUrl + " (" + region + ")");
-            } else {
-                logging.logToOutput("Added gateway to existing domain " + dc.getDomain() + ": " + proxyUrl + " (" + region + ")");
-            }
-
-            saveDomainMappings();
-        } catch (Exception ex) {
-            JOptionPane.showMessageDialog(mainPanel,
-                "Failed to add gateway: " + ex.getMessage(),
-                "Error",
-                JOptionPane.ERROR_MESSAGE);
+        // The host's mapping, whatever case the target URL writes the host in
+        boolean isNewDomain = config.mappings.find(domain) == null;
+        config.mappings.addGateway(domain, new GatewayConfig(proxyUrl, region), target);
+        DomainConfig dc = config.mappings.find(domain);
+        mappingsTableModel.show(dc);
+        if (isNewDomain) {
+            logging.logToOutput("Created domain " + dc.getDomain() + " and added gateway: " + proxyUrl + " (" + region + ")");
+        } else {
+            logging.logToOutput("Added gateway to existing domain " + dc.getDomain() + ": " + proxyUrl + " (" + region + ")");
         }
     }
 

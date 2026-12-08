@@ -49,11 +49,31 @@ final class MappingStore {
     }
 
     /**
+     * {@link #addGateway(String, GatewayConfig, Target)} for a gateway whose target the caller does not know: the Add
+     * Gateway dialog, where the operator types the gateway URL, and a project being loaded, which saves no target.
+     */
+    boolean addGateway(String host, GatewayConfig gateway) {
+        return addGateway(host, gateway, null);
+    }
+
+    /**
      * The one way a gateway enters a mapping, from every path: the Add Gateway dialog, Use Selected, mass setup, MCP
      * creation and a project being loaded. Makes the host's mapping when there is none. False when the mapping
      * already holds the gateway's URL.
+     *
+     * target is the backend the gateway proxies to, when the caller knows it (null when it does not). A gateway made
+     * for a path of its host is refused: a mapping sends every path of its host through each of its gateways, and such
+     * a gateway would put its path in front of every one.
+     *
+     * @throws IllegalArgumentException saying why the gateway is refused; the mappings are left as they were
      */
-    boolean addGateway(String host, GatewayConfig gateway) {
+    boolean addGateway(String host, GatewayConfig gateway, Target target) {
+        if (target != null && target.hasPath()) {
+            String origin = target.withoutPath().url();
+            throw new IllegalArgumentException(gateway.label() + " was made for the path " + target.rawPath() + " of " + origin
+                    + ", and a domain mapping sends every path of its host through each of its gateways. Update Gateway to "
+                    + origin + " and add it again.");
+        }
         return ensure(host).addGateway(gateway);
     }
 

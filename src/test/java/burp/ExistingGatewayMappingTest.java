@@ -276,6 +276,17 @@ class ExistingGatewayMappingTest {
         assertEquals(List.of("https://target.example"), createdFor);
     }
 
+    @Test void gatewaysForAPathOfTheHostNeverJoinTheMapping() {
+        held("https://bgw.execute-api.eu-west-1.amazonaws.com/v1", EU);
+        var made = List.of(new GatewayCreation.DeployedGateway(US, "pathgw", "https://pathgw.execute-api.us-east-1.amazonaws.com/v1/"));
+
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> MappingAddition.add(domains, Target.parse(TARGET + "/base"), made, master));
+
+        assertTrue(e.getMessage().contains("/base"), e.getMessage());
+        assertEquals(List.of("https://bgw.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+    }
+
     @Test void masterSwitchOffStaysOffAndTheNewMappingIsNotEffective() {
         existing(US, "east1", "prod");
         master = false;

@@ -23,6 +23,32 @@ class MappingStoreTest {
         assertEquals(2, mapping.getGatewayCount());
     }
 
+    @Test void aGatewayMadeForAPathOfItsHostIsRefusedWithAMessageNamingThePath() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("target.example",
+                new GatewayConfig(EAST, "us-east-1"), Target.parseBackend("https://target.example/base/")));
+
+        assertEquals("abc123defg (us-east-1) was made for the path /base of https://target.example, and a domain mapping "
+                + "sends every path of its host through each of its gateways. Update Gateway to https://target.example "
+                + "and add it again.", e.getMessage());
+        assertNull(mappings.find("target.example"), "A refused gateway makes no mapping");
+    }
+
+    @Test void aRefusedGatewayLeavesTheMappingAsItWas() {
+        mappings.addGateway("target.example", new GatewayConfig(WEST, "eu-west-1"));
+
+        assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("target.example",
+                new GatewayConfig(EAST, "us-east-1"), Target.parse("http://target.example:8080/a/b")));
+
+        assertEquals(List.of(WEST), mappings.find("target.example").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
+    }
+
+    @Test void aGatewayMadeForItsHostJoinsTheMapping() {
+        assertTrue(mappings.addGateway("Target.example", new GatewayConfig(EAST, "us-east-1"), Target.parse("https://target.example/")));
+        assertFalse(mappings.addGateway("target.example", new GatewayConfig(EAST, "us-east-1"), Target.parse("https://target.example")));
+
+        assertEquals(1, mappings.find("target.example").getGatewayCount());
+    }
+
     @Test void aHostInAnotherCaseFindsAndRemovesItsMappingAndNoOther() {
         mappings.ensure("api.example.com");
         mappings.ensure("other.example");
