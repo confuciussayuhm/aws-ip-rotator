@@ -1335,16 +1335,17 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                 @Override
                 protected void done() {
+                    if (unloaded) return;
                     try {
                         Map<String, Object> result = get();
-                        if (unloaded || awsManager != manager) return;
                         @SuppressWarnings("unchecked")
                         List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = (List<AwsIpRotatorManager.AwsIpRotatorGateway>) result.get("success");
                         @SuppressWarnings("unchecked")
                         List<String> failures = (List<String>) result.get("failures");
+                        // The table lists the extension's connection; gateways made through a replaced one stay out of it.
+                        var report = new CreationReport(successGateways, failures, dropped, awsManager != manager);
 
-                        // Add successful gateways to table
-                        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : successGateways) {
+                        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : report.rows()) {
                             gatewaysTableModel.addRow(new Object[]{
                                 gateway.apiId,
                                 gateway.name,
@@ -1355,28 +1356,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             });
                         }
 
-                        // Build summary message
-                        StringBuilder resultMessage = new StringBuilder();
-                        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : successGateways) {
-                            resultMessage.append("✓ ").append(gateway.region).append(": ").append(gateway.apiId).append("\n");
-                        }
-                        for (String failure : failures) {
-                            resultMessage.append("✗ ").append(failure).append("\n");
-                        }
-
-                        int successCount = successGateways.size();
-                        int failureCount = failures.size();
-
-                        String title = (failureCount == 0) ? "Success" : "Partial Success";
-                        int messageType = (failureCount == 0) ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
-
-                        JOptionPane.showMessageDialog(mainPanel,
-                            String.format("Gateway creation complete:\n\n%s\nSuccess: %d | Failed: %d",
-                                resultMessage.toString(), successCount, failureCount) + (dropped == null ? "" : "\n\n" + dropped),
-                            title,
-                            messageType);
-
-                        logging.logToOutput("Gateway creation complete: " + successCount + " succeeded, " + failureCount + " failed");
+                        JOptionPane.showMessageDialog(mainPanel, report.summary(), report.title(),
+                            report.failed() ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE);
+                        logging.logToOutput(report.logLine());
 
                     } catch (Exception ex) {
                         logging.logToError("Failed to process gateway creation results: " + ex.getMessage());
