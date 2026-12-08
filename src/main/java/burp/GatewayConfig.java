@@ -71,6 +71,16 @@ public class GatewayConfig {
         return region;
     }
 
+    /**
+     * The region the gateway serves: its stored region, or when none is stored, the region its execute-api stage URL
+     * ({@link #STAGE_URL}) names. Null when neither says.
+     */
+    String knownRegion() {
+        if (region != null && !region.isBlank()) return region;
+        Matcher m = gatewayUrl == null ? null : STAGE_URL.matcher(gatewayUrl);
+        return m != null && m.matches() ? m.group(2) : null;
+    }
+
     public int getWeight() {
         return weight;
     }

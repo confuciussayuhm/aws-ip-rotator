@@ -20,7 +20,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -32,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /** Read-only inventory of the configured partition's API Gateway control planes. */
 public final class GatewayInventory {
@@ -95,17 +95,21 @@ public final class GatewayInventory {
      * APIs plus two per candidate, however many other APIs the account holds. A renamed gateway is not found this way.
      */
     public String list(String region, String kind, String position, String targetUrl) {
-        if (targetUrl == null || targetUrl.isEmpty()) return list(region, kind, position, null, PAGE_SIZE, name -> true);
-        String expected = AwsIpRotatorManager.gatewayName(targetUrl);
-        return list(region, kind, position, targetUrl, MAX_PAGE_SIZE, expected::equalsIgnoreCase);
+        boolean filtered = targetUrl != null && !targetUrl.isEmpty();
+        return list(region, kind, position, filtered ? () -> Target.parseBackend(targetUrl) : null, false);
     }
 
-    /** The check before creation: {@link #list} of REST APIs filtered to targetUrl. */
-    String creationPage(String region, String position, String targetUrl) {
-        return list(region, "REST", position, targetUrl);
+    /**
+     * The check before creation: {@link #list} of REST APIs filtered to target, each match with the createdDate
+     * its listing gave, so choosing among them needs no further read.
+     */
+    String creationPage(String region, String position, Target target) {
+        return list(region, "REST", position, () -> target, true);
     }
 
-    private String list(String region, String kind, String position, String targetUrl, int pageSize, Predicate<String> inspect) {
+    // filter gives the page's target, or throws IllegalArgumentException for INVALID_TARGET; null lists every API.
+    // A page reports an invalid kind or region before an invalid target, so the target is read after them.
+    private String list(String region, String kind, String position, Supplier<Target> filter, boolean dated) {
         boolean knownKind = kind != null && supported.containsKey(kind);
         boolean knownRegion = knownKind && region != null && supported.get(kind).contains(region);
         Page page = new Page(knownRegion ? region : null, knownKind ? kind : null);
@@ -113,11 +117,10 @@ public final class GatewayInventory {
         if (!knownRegion) return page.error("UNSUPPORTED_REGION");
 
         Target target = null;
-        if (targetUrl != null && !targetUrl.isEmpty()) {
+        if (filter != null) {
             if (!kind.equals("REST")) return page.error("FILTER_REST_ONLY");
             try {
-                // Creation removes one terminal slash before appending /{proxy}.
-                target = Target.parse(targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl);
+                target = filter.get();
             } catch (IllegalArgumentException e) {
                 return page.error("INVALID_TARGET");
             }
@@ -126,23 +129,26 @@ public final class GatewayInventory {
         String token = emptyToNull(position);
         try {
             Region awsRegion = Region.of(region);
-            String next = kind.equals("REST") ? readRest(awsRegion, token, target, page, pageSize, inspect) : readV2(awsRegion, token, page);
+            String next = kind.equals("REST") ? readRest(awsRegion, token, target, page, dated) : readV2(awsRegion, token, page);
             return page.finish(token, emptyToNull(next));
         } catch (RuntimeException e) {
             return page.error(errorCode(e));
         }
     }
 
-    private String readRest(Region region, String position, Target target, Page page, int pageSize, Predicate<String> inspect) {
+    // A page filtered to a target holds up to MAX_PAGE_SIZE APIs and inspects only those named for it.
+    private String readRest(Region region, String position, Target target, Page page, boolean dated) {
+        int pageSize = target == null ? PAGE_SIZE : MAX_PAGE_SIZE;
         try (ApiGatewayClient client = restClient.apply(region)) {
             var response = client.getRestApis(GetRestApisRequest.builder().position(position).limit(pageSize).build());
             for (RestApi api : response.items()) {
                 JsonObject item = page.row(api.id(), api.name(), "REST");
                 if (target != null) {
-                    if (!inspect.test(api.name())) continue;
+                    if (!target.gatewayName().equalsIgnoreCase(api.name())) continue;
                     try {
                         if (!matches(client, api.id(), target)) continue;
                         item.addProperty("targetMatch", "MATCH");
+                        if (dated && api.createdDate() != null) item.addProperty("createdDate", api.createdDate().toString());
                     } catch (RuntimeException e) {
                         item.addProperty("targetMatch", "UNKNOWN");
                         item.addProperty("error", errorCode(e));
@@ -220,14 +226,10 @@ public final class GatewayInventory {
         }
         Target target = null;
         if (targetUrl != null && !targetUrl.isEmpty()) {
-            try {
-                target = Target.parse(targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl);
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("Supply one literal HTTP(S) base URL without credentials, query or fragment.");
-            }
+            target = Target.parseBackend(targetUrl);
         }
         Target filter = target;
-        Predicate<String> named = target == null ? name -> true : AwsIpRotatorManager.gatewayName(targetUrl)::equalsIgnoreCase;
+        Predicate<String> named = target == null ? name -> true : target.gatewayName()::equalsIgnoreCase;
         long deadline = System.nanoTime() + budget.toNanos();
         ExecutorService pool = Executors.newFixedThreadPool(Math.min(MAX_PARALLEL_REGIONS, scan.size()), r -> {
             Thread t = new Thread(r, "rotator-mcp-scan");
@@ -349,28 +351,6 @@ public final class GatewayInventory {
         if (!stages.hasItem() || stages.item().isEmpty()) return null;
         // The Burp UI routes through the first stage AWS returns.
         return String.format("https://%s.execute-api.%s.amazonaws.com/%s/", apiId, region, stages.item().get(0).stageName());
-    }
-
-    static boolean validTarget(String url) {
-        try { Target.parse(url); return true; }
-        catch (IllegalArgumentException e) { return false; }
-    }
-
-    private record Target(String scheme, String host, int port, String rawPath) {
-        static Target parse(String text) {
-            URI uri = URI.create(text);
-            String scheme = uri.getScheme();
-            if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                    || uri.getHost() == null || uri.getRawUserInfo() != null || uri.getRawQuery() != null
-                    || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535
-                    || uri.getRawAuthority().endsWith(":")) {
-                throw new IllegalArgumentException("Expected a literal HTTP(S) backend URL");
-            }
-            String protocol = scheme.toLowerCase(Locale.ROOT);
-            int defaultPort = protocol.equals("https") ? 443 : 80;
-            int port = uri.getPort() == -1 ? defaultPort : uri.getPort();
-            return new Target(protocol, uri.getHost().toLowerCase(Locale.ROOT), port, uri.getRawPath());
-        }
     }
 
     private static String emptyToNull(String s) { return s == null || s.isEmpty() ? null : s; }

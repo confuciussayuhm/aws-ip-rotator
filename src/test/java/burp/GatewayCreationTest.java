@@ -53,18 +53,19 @@ class GatewayCreationTest {
 
     private GatewayCreation service(Duration maxWait) {
         return new GatewayCreation((region, position, target) -> {
-            assertEquals(TARGET, target);
+            assertEquals(Target.parse(TARGET), target);
             reads.add(region + "@" + position);
             var pages = pagesByRegion.get(region);
             if (pages == null) throw new IllegalStateException("AccessDenied");
             return pages.get(position.isEmpty() ? 0 : Integer.parseInt(position));
-        }, (region, apiId) -> stageUrls.get(region + "/" + apiId), (t, r, s) -> creator.create(t, r, s), (target, gateways, active) -> {
+        }, (region, apiId) -> stageUrls.get(region + "/" + apiId),
+                (t, r, s) -> creator.create(t, r, s), (target, gateways, active) -> {
             mapped.set(gateways);
             var m = new JsonObject();
             m.addProperty("domain", "app.example.invalid");
             m.addProperty("added", gateways.size());
             return m;
-        }, () -> mappingAllowed, maxWait);
+        }, () -> mappingAllowed, e -> {}, maxWait);
     }
 
     private JsonObject create(boolean map, String... regions) {
@@ -258,7 +259,8 @@ class GatewayCreationTest {
         var s = new GatewayCreation((region, position, target) -> {
             try { assertTrue(release.await(10, TimeUnit.SECONDS)); } catch (InterruptedException e) { throw new IllegalStateException(e); }
             return page(region, "COMPLETE", null);
-        }, (region, apiId) -> null, (t, r, st) -> creator.create(t, r, st), (t, g, a) -> new JsonObject(), () -> true, Duration.ofMillis(200));
+        }, (region, apiId) -> null, (t, r, st) -> creator.create(t, r, st), (t, g, a) -> new JsonObject(), () -> true, e -> {},
+                Duration.ofMillis(200));
         var out = JsonParser.parseString(s.create(TARGET, "v1", new String[]{US}, false, () -> true)).getAsJsonObject();
         assertEquals("CHECKING", result(out, 0).get("status").getAsString());
         assertEquals(0, out.get("completed").getAsInt());

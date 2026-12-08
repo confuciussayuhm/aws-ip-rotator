@@ -6,8 +6,10 @@ import com.google.gson.JsonParser;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.core.exception.SdkClientException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -30,12 +32,16 @@ final class GatewayCreation {
     // AWS creation quotas are per region, so every region can run at once.
     private static final int MAX_PARALLEL = REGIONS.size();
 
-    record Draft(String targetUrl, String stageName, List<String> regions) {
+    /**
+     * A creation request: targetUrl as given, which each gateway is created for and the result repeats, and the target
+     * it names, which the check and the mapping use.
+     */
+    record Draft(String targetUrl, Target target, String stageName, List<String> regions) {
+        Draft(String targetUrl, String stageName, List<String> regions) {
+            this(targetUrl, Target.parseBackend(targetUrl), stageName, regions);
+        }
+
         Draft {
-            if (targetUrl == null || targetUrl.length() > 2048 || !targetUrl.chars().allMatch(c -> c >= 33 && c <= 126)
-                    || !GatewayInventory.validTarget(targetUrl)) {
-                throw new IllegalArgumentException("Supply one literal HTTP(S) base URL without credentials, query or fragment.");
-            }
             if (stageName == null || !stageName.matches("[a-zA-Z0-9_-]{1,128}") || AwsIpRotatorExtension.isStagNameBanned(stageName)) {
                 throw new IllegalArgumentException("Supply a stage name accepted by the Create Gateway dialog.");
             }
@@ -48,35 +54,53 @@ final class GatewayCreation {
         }
     }
 
-    /** A gateway for the target's mapping: created by this job, or already there and reached through its deployed stage. */
+    /**
+     * A gateway for the target's mapping: created by this job, or existing (already there) and reached through its
+     * deployed stage.
+     */
     record DeployedGateway(String region, String apiId, String proxyUrl) {}
-    interface Pages { String read(String region, String position, String target); }
+    /**
+     * A page of the region's REST APIs named and built for the target, as {@link GatewayInventory#creationPage} gives
+     * it: each match carries the createdDate its listing gave.
+     */
+    interface Pages { String read(String region, String position, Target target); }
     /** The proxy URL of a REST API's deployed stage, in the form a created gateway reports; null when it has none. */
-    interface Stages { String proxyUrl(String region, String apiId); }
+    interface DeployedStages { String proxyUrl(String region, String apiId); }
     interface Creator { DeployedGateway create(String targetUrl, String region, String stageName) throws Exception; }
-    interface Mapper { JsonObject add(String targetUrl, List<DeployedGateway> gateways, BooleanSupplier active); }
+    interface Mapper { JsonObject add(Target target, List<DeployedGateway> gateways, BooleanSupplier active); }
 
     enum Check { NO_MATCH, MATCH, UNKNOWN }
-    record Lookup(Check check, List<String> apiIds) {}
+    /** A REST API the check found for the target, and when it was created (null when its listing gave no date). */
+    record Match(String apiId, Instant createdDate) {}
+    record Lookup(Check check, List<Match> matches) {
+        List<String> apiIds() { return matches.stream().map(Match::apiId).toList(); }
+    }
+    private static final Comparator<Match> OLDEST_FIRST = Comparator.comparing(Match::createdDate,
+            Comparator.nullsLast(Comparator.naturalOrder())).thenComparing(Match::apiId);
 
     private final Pages pages;
-    private final Stages stages;
+    private final DeployedStages deployedStages;
     private final Creator creator;
     private final Mapper mapper;
     private final BooleanSupplier mappingAllowed;
+    private final Consumer<String> errorLog;
     private final Duration maxWait;
     private ProgressJob current;
 
-    GatewayCreation(Pages pages, Stages stages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed) {
-        this(pages, stages, creator, mapper, mappingAllowed, Duration.ofSeconds(MAX_WAIT_SECONDS));
+    /** errorLog takes what an operator should see in the extension's error log. */
+    GatewayCreation(Pages pages, DeployedStages deployedStages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed,
+            Consumer<String> errorLog) {
+        this(pages, deployedStages, creator, mapper, mappingAllowed, errorLog, Duration.ofSeconds(MAX_WAIT_SECONDS));
     }
 
-    GatewayCreation(Pages pages, Stages stages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed, Duration maxWait) {
+    GatewayCreation(Pages pages, DeployedStages deployedStages, Creator creator, Mapper mapper, BooleanSupplier mappingAllowed,
+            Consumer<String> errorLog, Duration maxWait) {
         this.pages = pages;
-        this.stages = stages;
+        this.deployedStages = deployedStages;
         this.creator = creator;
         this.mapper = mapper;
         this.mappingAllowed = mappingAllowed;
+        this.errorLog = errorLog;
         this.maxWait = maxWait;
     }
 
@@ -135,7 +159,7 @@ final class GatewayCreation {
         for (DeployedGateway c : mappable) {
             if (c != null) gateways.add(c);
         }
-        if (addToMapping && !gateways.isEmpty()) job.trailer("mapping", addToMapping(draft.targetUrl(), gateways, active));
+        if (addToMapping && !gateways.isEmpty()) job.trailer("mapping", addToMapping(draft.target(), gateways, active));
     }
 
     /** mappable: the region's gateway to add to the mapping, if there is one. */
@@ -145,13 +169,13 @@ final class GatewayCreation {
         String region = r.get("region").getAsString();
         if (!active.getAsBoolean()) return failed(r, "SessionChanged");
         phase.accept("CHECKING");
-        Lookup lookup = check(draft.targetUrl(), region, pages, active);
+        Lookup lookup = check(draft.target(), region, pages, active);
         if (lookup.check() == Check.MATCH) {
             r.addProperty("status", "EXISTS");
             JsonArray ids = new JsonArray();
             lookup.apiIds().forEach(ids::add);
             r.add("apiIds", ids);
-            return new Outcome(r, addToMapping ? deployed(region, lookup.apiIds(), active) : null);
+            return new Outcome(r, addToMapping ? deployed(region, lookup.matches(), active) : null);
         }
         if (lookup.check() == Check.UNKNOWN) {
             r.addProperty("status", "UNVERIFIED");
@@ -173,28 +197,34 @@ final class GatewayCreation {
         }
     }
 
-    // The first of the region's existing gateways that has a deployed stage; one per region, so a rerun picks the same one.
-    private DeployedGateway deployed(String region, List<String> apiIds, BooleanSupplier active) {
-        for (String apiId : apiIds) {
+    // The oldest of the region's existing gateways that has a deployed stage, the lowest API id among equally old ones:
+    // the same one whatever order AWS lists them in, and one per region, so a rerun picks the same one. Stages are read
+    // oldest first up to that one. A read that fails before then adds nothing for the region, never a younger gateway
+    // that a rerun whose reads all succeed would not pick.
+    private DeployedGateway deployed(String region, List<Match> matches, BooleanSupplier active) {
+        for (Match api : matches.stream().sorted(OLDEST_FIRST).toList()) {
             if (!active.getAsBoolean()) return null;
+            String proxyUrl;
             try {
-                String proxyUrl = stages.proxyUrl(region, apiId);
-                if (proxyUrl != null) return new DeployedGateway(region, apiId, proxyUrl);
+                proxyUrl = deployedStages.proxyUrl(region, api.apiId());
             } catch (RuntimeException e) {
-                // Stages that cannot be read count as none: that gateway stays out of the mapping.
+                errorLog.accept("MCP creation: adds no existing gateway in " + region + " to the mapping: the stages of REST API "
+                        + api.apiId() + " could not be read (" + errorCode(e) + ": " + e.getMessage() + ")");
+                return null;
             }
+            if (proxyUrl != null) return new DeployedGateway(region, api.apiId(), proxyUrl);
         }
         return null;
     }
 
-    private JsonObject addToMapping(String targetUrl, List<DeployedGateway> created, BooleanSupplier active) {
+    private JsonObject addToMapping(Target target, List<DeployedGateway> created, BooleanSupplier active) {
         JsonObject failure = new JsonObject();
         if (!mappingAllowed.getAsBoolean()) {
             failure.addProperty("error", "MappingAccessDisabled");
             return failure;
         }
         try {
-            return mapper.add(targetUrl, List.copyOf(created), active);
+            return mapper.add(target, List.copyOf(created), active);
         } catch (RuntimeException e) {
             failure.addProperty("error", active.getAsBoolean() ? "InternalError" : "SessionChanged");
             return failure;
@@ -217,14 +247,14 @@ final class GatewayCreation {
     }
 
     // Only a complete, exhausted REST inventory is evidence that the target has no rotator-style match.
-    static Lookup check(String targetUrl, String region, Pages pages, BooleanSupplier active) {
+    static Lookup check(Target target, String region, Pages pages, BooleanSupplier active) {
         String token = "";
         Set<String> seen = new HashSet<>();
-        List<String> ids = new ArrayList<>();
+        List<Match> matches = new ArrayList<>();
         boolean unknown = true;
         try {
             for (int i = 0; i < 100 && active.getAsBoolean(); i++) {
-                var page = JsonParser.parseString(pages.read(region, token, targetUrl)).getAsJsonObject();
+                var page = JsonParser.parseString(pages.read(region, token, target)).getAsJsonObject();
                 if (!region.equals(page.get("region").getAsString()) || !"REST".equals(page.get("kind").getAsString())
                         || "ERROR".equals(page.get("status").getAsString())) {
                     break;
@@ -232,8 +262,12 @@ final class GatewayCreation {
                 boolean incomplete = !"COMPLETE".equals(page.get("status").getAsString());
                 for (var row : page.getAsJsonArray("items")) {
                     var item = row.getAsJsonObject();
-                    if ("MATCH".equals(item.get("targetMatch").getAsString())) ids.add(item.get("id").getAsString());
-                    else incomplete = true;
+                    if ("MATCH".equals(item.get("targetMatch").getAsString())) {
+                        var created = item.get("createdDate");
+                        matches.add(new Match(item.get("id").getAsString(), created == null ? null : Instant.parse(created.getAsString())));
+                    } else {
+                        incomplete = true;
+                    }
                 }
                 var next = page.get("nextPosition");
                 if (next == null || next.isJsonNull()) {
@@ -246,7 +280,7 @@ final class GatewayCreation {
         } catch (RuntimeException ignored) {
             unknown = true;
         }
-        if (!ids.isEmpty()) return new Lookup(Check.MATCH, List.copyOf(ids));
+        if (!matches.isEmpty()) return new Lookup(Check.MATCH, List.copyOf(matches));
         return new Lookup(unknown ? Check.UNKNOWN : Check.NO_MATCH, List.of());
     }
 }

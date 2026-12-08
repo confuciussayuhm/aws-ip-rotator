@@ -168,7 +168,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 inventory::proxyUrl,
                 (target, region, stage) -> createForMcp(manager, target, region, stage),
                 (target, gateways, active) -> addToMapping(manager, target, gateways, active),
-                gatewayAdmin::hasMappingAccess);
+                gatewayAdmin::hasMappingAccess,
+                logging::logToError);
         gatewayAdmin.enable(inventory, cleanup, creation);
     }
 
@@ -191,7 +192,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     // Gateways the creation job made or found for the target, each with its deployed stage URL.
-    private com.google.gson.JsonObject addToMapping(AwsIpRotatorManager manager, String target,
+    private com.google.gson.JsonObject addToMapping(AwsIpRotatorManager manager, Target target,
             List<GatewayCreation.DeployedGateway> gateways, java.util.function.BooleanSupplier active) {
         return UiCall.run(() -> {
             if (unloaded || awsManager != manager || !active.getAsBoolean()) throw new IllegalStateException("Session changed.");
@@ -1343,123 +1344,115 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 return;
             }
 
-            try {
-                new URL(targetUrl);
+            if (!acceptTargetUrl(targetUrl)) return;
 
-                logging.logToOutput("Creating gateways in " + selectedRegions.size() + " region(s) (parallel execution)...");
+            logging.logToOutput("Creating gateways in " + selectedRegions.size() + " region(s) (parallel execution)...");
 
-                // Use SwingWorker to create gateways in background
-                SwingWorker<Map<String, Object>, Void> worker = new SwingWorker<>() {
-                    @Override
-                    protected Map<String, Object> doInBackground() {
-                        Map<String, Object> result = new HashMap<>();
-                        List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = Collections.synchronizedList(new ArrayList<>());
-                        List<String> failures = Collections.synchronizedList(new ArrayList<>());
+            // Use SwingWorker to create gateways in background
+            SwingWorker<Map<String, Object>, Void> worker = new SwingWorker<>() {
+                @Override
+                protected Map<String, Object> doInBackground() {
+                    Map<String, Object> result = new HashMap<>();
+                    List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = Collections.synchronizedList(new ArrayList<>());
+                    List<String> failures = Collections.synchronizedList(new ArrayList<>());
 
-                        // Create executor service for parallel execution
-                        ExecutorService executor = Executors.newFixedThreadPool(Math.min(selectedRegions.size(), 10));
-                        List<CompletableFuture<Void>> futures = new ArrayList<>();
+                    // Create executor service for parallel execution
+                    ExecutorService executor = Executors.newFixedThreadPool(Math.min(selectedRegions.size(), 10));
+                    List<CompletableFuture<Void>> futures = new ArrayList<>();
 
-                        for (String region : selectedRegions) {
-                            CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                                try {
-                                    logging.logToOutput("Creating AWS IP Rotator gateway for: " + targetUrl + " in region: " + region + " with stage: " + stageName);
+                    for (String region : selectedRegions) {
+                        CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
+                            try {
+                                logging.logToOutput("Creating AWS IP Rotator gateway for: " + targetUrl + " in region: " + region + " with stage: " + stageName);
 
-                                    AwsIpRotatorManager.AwsIpRotatorGateway gateway = manager.createGatewayInRegion(targetUrl, region, stageName);
+                                AwsIpRotatorManager.AwsIpRotatorGateway gateway = manager.createGatewayInRegion(targetUrl, region, stageName);
 
-                                    if (gateway != null) {
-                                        successGateways.add(gateway);
-                                        logging.logToOutput("Created gateway: " + gateway.apiId + " in " + region);
-                                    } else {
-                                        failures.add(region + ": " + manager.getLastError());
-                                        logging.logToError("Failed to create gateway in " + region + ": " + manager.getLastError());
-                                    }
-                                } catch (Exception e) {
-                                    failures.add(region + ": " + e.getMessage());
-                                    logging.logToError("Exception creating gateway in " + region + ": " + e.getMessage());
+                                if (gateway != null) {
+                                    successGateways.add(gateway);
+                                    logging.logToOutput("Created gateway: " + gateway.apiId + " in " + region);
+                                } else {
+                                    failures.add(region + ": " + manager.getLastError());
+                                    logging.logToError("Failed to create gateway in " + region + ": " + manager.getLastError());
                                 }
-                            }, executor);
+                            } catch (Exception e) {
+                                failures.add(region + ": " + e.getMessage());
+                                logging.logToError("Exception creating gateway in " + region + ": " + e.getMessage());
+                            }
+                        }, executor);
 
-                            futures.add(future);
-                        }
-
-                        // Wait for all to complete
-                        try {
-                            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-                        } catch (Exception e) {
-                            logging.logToError("Error during parallel gateway creation: " + e.getMessage());
-                        } finally {
-                            executor.shutdown();
-                        }
-
-                        result.put("success", successGateways);
-                        result.put("failures", failures);
-                        return result;
+                        futures.add(future);
                     }
 
-                    @Override
-                    protected void done() {
-                        try {
-                            Map<String, Object> result = get();
-                            if (unloaded || awsManager != manager) return;
-                            @SuppressWarnings("unchecked")
-                            List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = (List<AwsIpRotatorManager.AwsIpRotatorGateway>) result.get("success");
-                            @SuppressWarnings("unchecked")
-                            List<String> failures = (List<String>) result.get("failures");
-
-                            // Add successful gateways to table
-                            for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : successGateways) {
-                                gatewaysTableModel.addRow(new Object[]{
-                                    gateway.apiId,
-                                    gateway.name,
-                                    gateway.targetUrl,
-                                    gateway.proxyUrl,
-                                    gateway.region,
-                                    gateway.createdDate.toString()
-                                });
-                            }
-
-                            // Build summary message
-                            StringBuilder resultMessage = new StringBuilder();
-                            for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : successGateways) {
-                                resultMessage.append("✓ ").append(gateway.region).append(": ").append(gateway.apiId).append("\n");
-                            }
-                            for (String failure : failures) {
-                                resultMessage.append("✗ ").append(failure).append("\n");
-                            }
-
-                            int successCount = successGateways.size();
-                            int failureCount = failures.size();
-
-                            String title = (failureCount == 0) ? "Success" : "Partial Success";
-                            int messageType = (failureCount == 0) ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
-
-                            JOptionPane.showMessageDialog(mainPanel,
-                                String.format("Gateway creation complete:\n\n%s\nSuccess: %d | Failed: %d",
-                                    resultMessage.toString(), successCount, failureCount),
-                                title,
-                                messageType);
-
-                            logging.logToOutput("Gateway creation complete: " + successCount + " succeeded, " + failureCount + " failed");
-
-                        } catch (Exception ex) {
-                            logging.logToError("Failed to process gateway creation results: " + ex.getMessage());
-                            JOptionPane.showMessageDialog(mainPanel,
-                                "Failed to create gateways: " + ex.getMessage(),
-                                "Error",
-                                JOptionPane.ERROR_MESSAGE);
-                        }
+                    // Wait for all to complete
+                    try {
+                        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+                    } catch (Exception e) {
+                        logging.logToError("Error during parallel gateway creation: " + e.getMessage());
+                    } finally {
+                        executor.shutdown();
                     }
-                };
 
-                worker.execute();
+                    result.put("success", successGateways);
+                    result.put("failures", failures);
+                    return result;
+                }
 
-            } catch (MalformedURLException ex) {
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Invalid URL format!",
-                    "Error",
-                    JOptionPane.ERROR_MESSAGE);
-            }
+                @Override
+                protected void done() {
+                    try {
+                        Map<String, Object> result = get();
+                        if (unloaded || awsManager != manager) return;
+                        @SuppressWarnings("unchecked")
+                        List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = (List<AwsIpRotatorManager.AwsIpRotatorGateway>) result.get("success");
+                        @SuppressWarnings("unchecked")
+                        List<String> failures = (List<String>) result.get("failures");
+
+                        // Add successful gateways to table
+                        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : successGateways) {
+                            gatewaysTableModel.addRow(new Object[]{
+                                gateway.apiId,
+                                gateway.name,
+                                gateway.targetUrl,
+                                gateway.proxyUrl,
+                                gateway.region,
+                                gateway.createdDate.toString()
+                            });
+                        }
+
+                        // Build summary message
+                        StringBuilder resultMessage = new StringBuilder();
+                        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : successGateways) {
+                            resultMessage.append("✓ ").append(gateway.region).append(": ").append(gateway.apiId).append("\n");
+                        }
+                        for (String failure : failures) {
+                            resultMessage.append("✗ ").append(failure).append("\n");
+                        }
+
+                        int successCount = successGateways.size();
+                        int failureCount = failures.size();
+
+                        String title = (failureCount == 0) ? "Success" : "Partial Success";
+                        int messageType = (failureCount == 0) ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
+
+                        JOptionPane.showMessageDialog(mainPanel,
+                            String.format("Gateway creation complete:\n\n%s\nSuccess: %d | Failed: %d",
+                                resultMessage.toString(), successCount, failureCount),
+                            title,
+                            messageType);
+
+                        logging.logToOutput("Gateway creation complete: " + successCount + " succeeded, " + failureCount + " failed");
+
+                    } catch (Exception ex) {
+                        logging.logToError("Failed to process gateway creation results: " + ex.getMessage());
+                        JOptionPane.showMessageDialog(mainPanel,
+                            "Failed to create gateways: " + ex.getMessage(),
+                            "Error",
+                            JOptionPane.ERROR_MESSAGE);
+                    }
+                }
+            };
+
+            worker.execute();
         }
     }
 
@@ -2336,6 +2329,17 @@ public class AwsIpRotatorExtension implements BurpExtension {
         worker.execute();
     }
 
+    /** Whether targetUrl is a target; when it is not, the "Invalid Target URL" dialog says why. */
+    private boolean acceptTargetUrl(String targetUrl) {
+        try {
+            Target.parse(targetUrl);
+            return true;
+        } catch (IllegalArgumentException e) {
+            JOptionPane.showMessageDialog(mainPanel, e.getMessage(), "Invalid Target URL", JOptionPane.ERROR_MESSAGE);
+            return false;
+        }
+    }
+
     /**
      * Update a gateway (non-blocking)
      */
@@ -2352,55 +2356,47 @@ public class AwsIpRotatorExtension implements BurpExtension {
         if (newTargetUrl != null && !newTargetUrl.trim().isEmpty()) {
             final String targetUrl = newTargetUrl.trim();
 
-            try {
-                new URL(targetUrl);
+            if (!acceptTargetUrl(targetUrl)) return;
 
-                logging.logToOutput("Updating gateway " + apiId + " (background operation)...");
+            logging.logToOutput("Updating gateway " + apiId + " (background operation)...");
 
-                // Use SwingWorker to update gateway in background
-                SwingWorker<Boolean, Void> worker = new SwingWorker<>() {
-                    @Override
-                    protected Boolean doInBackground() {
-                        // This runs in background thread - won't freeze UI
-                        return awsManager.updateGateway(apiId, targetUrl);
-                    }
+            // Use SwingWorker to update gateway in background
+            SwingWorker<Boolean, Void> worker = new SwingWorker<>() {
+                @Override
+                protected Boolean doInBackground() {
+                    // This runs in background thread - won't freeze UI
+                    return awsManager.updateGateway(apiId, targetUrl);
+                }
 
-                    @Override
-                    protected void done() {
-                        try {
-                            boolean success = get();
+                @Override
+                protected void done() {
+                    try {
+                        boolean success = get();
 
-                            if (success) {
-                                logging.logToOutput("Updated gateway " + apiId + " to point to " + targetUrl);
-                                JOptionPane.showMessageDialog(mainPanel,
-                                    "Gateway updated successfully!",
-                                    "Success",
-                                    JOptionPane.INFORMATION_MESSAGE);
-                                refreshGatewayList();
-                            } else {
-                                JOptionPane.showMessageDialog(mainPanel,
-                                    "Failed to update gateway: " + awsManager.getLastError(),
-                                    "Error",
-                                    JOptionPane.ERROR_MESSAGE);
-                            }
-                        } catch (Exception ex) {
-                            logging.logToError("Failed to update gateway: " + ex.getMessage());
+                        if (success) {
+                            logging.logToOutput("Updated gateway " + apiId + " to point to " + targetUrl);
                             JOptionPane.showMessageDialog(mainPanel,
-                                "Failed to update gateway: " + ex.getMessage(),
+                                "Gateway updated successfully!",
+                                "Success",
+                                JOptionPane.INFORMATION_MESSAGE);
+                            refreshGatewayList();
+                        } else {
+                            JOptionPane.showMessageDialog(mainPanel,
+                                "Failed to update gateway: " + awsManager.getLastError(),
                                 "Error",
                                 JOptionPane.ERROR_MESSAGE);
                         }
+                    } catch (Exception ex) {
+                        logging.logToError("Failed to update gateway: " + ex.getMessage());
+                        JOptionPane.showMessageDialog(mainPanel,
+                            "Failed to update gateway: " + ex.getMessage(),
+                            "Error",
+                            JOptionPane.ERROR_MESSAGE);
                     }
-                };
+                }
+            };
 
-                worker.execute();
-
-            } catch (MalformedURLException ex) {
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Invalid URL format!",
-                    "Error",
-                    JOptionPane.ERROR_MESSAGE);
-            }
+            worker.execute();
         }
     }
 

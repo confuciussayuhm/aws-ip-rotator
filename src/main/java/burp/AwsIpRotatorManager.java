@@ -11,7 +11,6 @@ import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.*;
 
 import java.net.URI;
-import java.net.URL;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -106,18 +105,16 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Get the Swagger/OpenAPI template for AWS IP Rotator
+     * The REST API name this extension gives a gateway for targetUrl ({@link Target#gatewayName}); aws_ip_rotator_target
+     * when it is no target. Mass gateway setup builds targetUrl from the hosts of Burp requests without parsing it, so
+     * creation needs the fallback.
      */
-    /** The REST API name this extension gives a gateway for targetUrl: aws_ip_rotator_ and the host with dots as underscores. */
     static String gatewayName(String targetUrl) {
-        String base = targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl;
-        String domain;
         try {
-            domain = new URL(base).getHost().replaceAll("\\.", "_");
-        } catch (Exception e) {
-            domain = "target";
+            return Target.parse(targetUrl).gatewayName();
+        } catch (IllegalArgumentException e) {
+            return "aws_ip_rotator_target";
         }
-        return "aws_ip_rotator_" + domain;
     }
 
     private String getSwaggerTemplate(String targetUrl) {

@@ -19,7 +19,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * Produces the sample testGateways replies that burp-mcp-server checks against its side of the contract. Each sample
  * in src/test/resources/contract/testGateways/ holds the MBean call and this rotator's reply to it. burp-mcp-server
  * keeps identical copies, and its tests prove it accepts them, so a change to the reply shows up on both sides.
- * After a deliberate change, run with -DupdateContract=true to rewrite the samples, then copy them to burp-mcp-server.
+ * After a deliberate change, run with -DupdateContract=true to rewrite the samples, then copy them to the same folder in
+ * burp-mcp-server and delete any it no longer needs. burp-mcp-server's RotatorContractSamplesTest fails
+ * {@code ./gradlew test} there until the two sets match.
  */
 class GatewayContractTest {
     private static final Path SAMPLES = Path.of("src/test/resources/contract/testGateways");
@@ -92,7 +94,7 @@ class GatewayContractTest {
         // A Windows checkout can turn the sample's line endings into CRLF.
         assertEquals(expected, Files.readString(sampleFile, StandardCharsets.UTF_8).replace("\r\n", "\n"),
                 "The testGateways reply changed. If that is deliberate, run with -DupdateContract=true and copy "
-                        + SAMPLES + " to burp-mcp-server.");
+                        + SAMPLES + " to burp-mcp-server, whose RotatorContractSamplesTest checks that its copies match.");
     }
 
     /** elapsedMs is measured, so the sample replaces it with a fixed value after checking it is a plain whole number. */

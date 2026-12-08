@@ -87,6 +87,11 @@ public class DomainConfig {
         return gateways.size();
     }
 
+    /** Whether the mapping holds a gateway from region, by each gateway's {@link GatewayConfig#knownRegion()}. */
+    boolean holdsGatewayFrom(String region) {
+        return gateways.stream().anyMatch(g -> region.equals(g.knownRegion()));
+    }
+
     public RotationStrategy getStrategy() {
         return strategy;
     }
