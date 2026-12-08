@@ -2,7 +2,6 @@ package burp;
 
 import com.google.gson.JsonObject;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /** Adds rotator gateways to the domain mapping of a target URL's host. The caller saves and displays the result. */
@@ -32,11 +31,10 @@ final class MappingAddition {
      * for that region stands. So added counts only new gateways and gatewayCount what the mapping holds. The master
      * switch is only read.
      */
-    static Result add(Map<String, DomainConfig> domains, String targetUrl, List<GatewayCreation.DeployedGateway> gateways,
+    static Result add(Map<String, DomainConfig> domains, Target target, List<GatewayCreation.DeployedGateway> gateways,
             boolean masterEnabled) {
-        String host = Target.parse(targetUrl).host();
-        var currentMapping = DomainConfig.find(domains, host);
-        String key = currentMapping != null ? currentMapping.getKey() : host.toLowerCase(Locale.ROOT);
+        var currentMapping = DomainConfig.find(domains, target.host());
+        String key = currentMapping != null ? currentMapping.getKey() : target.host();
         DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
         int before = dc.getGatewayCount();
         for (GatewayCreation.DeployedGateway g : gateways) {

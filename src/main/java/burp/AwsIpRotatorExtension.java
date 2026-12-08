@@ -192,7 +192,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     // Gateways the creation job made or found for the target, each with its deployed stage URL.
-    private com.google.gson.JsonObject addToMapping(AwsIpRotatorManager manager, String target,
+    private com.google.gson.JsonObject addToMapping(AwsIpRotatorManager manager, Target target,
             List<GatewayCreation.DeployedGateway> gateways, java.util.function.BooleanSupplier active) {
         return UiCall.run(() -> {
             if (unloaded || awsManager != manager || !active.getAsBoolean()) throw new IllegalStateException("Session changed.");

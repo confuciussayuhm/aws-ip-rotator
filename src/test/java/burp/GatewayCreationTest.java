@@ -53,7 +53,7 @@ class GatewayCreationTest {
 
     private GatewayCreation service(Duration maxWait) {
         return new GatewayCreation((region, position, target) -> {
-            assertEquals(TARGET, target);
+            assertEquals(Target.parse(TARGET), target);
             reads.add(region + "@" + position);
             var pages = pagesByRegion.get(region);
             if (pages == null) throw new IllegalStateException("AccessDenied");

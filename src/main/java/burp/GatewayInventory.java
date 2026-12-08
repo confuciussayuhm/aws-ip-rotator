@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /** Read-only inventory of the configured partition's API Gateway control planes. */
 public final class GatewayInventory {
@@ -94,18 +95,21 @@ public final class GatewayInventory {
      * APIs plus two per candidate, however many other APIs the account holds. A renamed gateway is not found this way.
      */
     public String list(String region, String kind, String position, String targetUrl) {
-        return list(region, kind, position, targetUrl, false);
+        boolean filtered = targetUrl != null && !targetUrl.isEmpty();
+        return list(region, kind, position, filtered ? () -> Target.parseBackend(targetUrl) : null, false);
     }
 
     /**
      * The check before creation: {@link #list} of REST APIs filtered to targetUrl, each match with the createdDate
      * its listing gave, so choosing among them needs no further read.
      */
-    String creationPage(String region, String position, String targetUrl) {
-        return list(region, "REST", position, targetUrl, true);
+    String creationPage(String region, String position, Target target) {
+        return list(region, "REST", position, () -> target, true);
     }
 
-    private String list(String region, String kind, String position, String targetUrl, boolean dated) {
+    // filter gives the page's target, or throws IllegalArgumentException for INVALID_TARGET; null lists every API.
+    // A page reports an invalid kind or region before an invalid target, so the target is read after them.
+    private String list(String region, String kind, String position, Supplier<Target> filter, boolean dated) {
         boolean knownKind = kind != null && supported.containsKey(kind);
         boolean knownRegion = knownKind && region != null && supported.get(kind).contains(region);
         Page page = new Page(knownRegion ? region : null, knownKind ? kind : null);
@@ -113,10 +117,10 @@ public final class GatewayInventory {
         if (!knownRegion) return page.error("UNSUPPORTED_REGION");
 
         Target target = null;
-        if (targetUrl != null && !targetUrl.isEmpty()) {
+        if (filter != null) {
             if (!kind.equals("REST")) return page.error("FILTER_REST_ONLY");
             try {
-                target = Target.parseBackend(targetUrl);
+                target = filter.get();
             } catch (IllegalArgumentException e) {
                 return page.error("INVALID_TARGET");
             }

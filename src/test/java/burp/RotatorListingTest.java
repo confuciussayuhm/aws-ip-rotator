@@ -145,7 +145,7 @@ class RotatorListingTest {
     }
 
     @Test void creationCheckInspectsOnlyApisNamedForTheTarget() {
-        String target = "https://target.example/base/";
+        Target target = Target.parseBackend("https://target.example/base/");
         apis.put("us-east-1", List.of(api("mine", "aws_ip_rotator_target_example"), api("fireprox", "fireprox_target"),
                 api("upper", "AWS_IP_ROTATOR_TARGET_EXAMPLE"), api("path", "aws_ip_rotator_target_example"),
                 api("lambda", "orders")));
@@ -172,7 +172,7 @@ class RotatorListingTest {
         apis.put("us-east-1", List.of(api("other", "orders"), api("broken", "aws_ip_rotator_t_example")));
         shape.put("broken", denied());
         assertEquals(GatewayCreation.Check.UNKNOWN,
-                GatewayCreation.check("https://t.example", "us-east-1", inventory::creationPage, () -> true).check());
+                GatewayCreation.check(Target.parse("https://t.example"), "us-east-1", inventory::creationPage, () -> true).check());
     }
 
     @Test void gatewayNameFollowsTheCreationTemplate() {

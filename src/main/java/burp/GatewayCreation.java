@@ -32,9 +32,16 @@ final class GatewayCreation {
     // AWS creation quotas are per region, so every region can run at once.
     private static final int MAX_PARALLEL = REGIONS.size();
 
-    record Draft(String targetUrl, String stageName, List<String> regions) {
+    /**
+     * A creation request: targetUrl as given, which each gateway is created for and the result repeats, and the target
+     * it names, which the check and the mapping use.
+     */
+    record Draft(String targetUrl, Target target, String stageName, List<String> regions) {
+        Draft(String targetUrl, String stageName, List<String> regions) {
+            this(targetUrl, Target.parseBackend(targetUrl), stageName, regions);
+        }
+
         Draft {
-            Target.parse(targetUrl);
             if (stageName == null || !stageName.matches("[a-zA-Z0-9_-]{1,128}") || AwsIpRotatorExtension.isStagNameBanned(stageName)) {
                 throw new IllegalArgumentException("Supply a stage name accepted by the Create Gateway dialog.");
             }
@@ -59,11 +66,11 @@ final class GatewayCreation {
      * A page of the region's REST APIs named and built for the target, as {@link GatewayInventory#creationPage} gives
      * it: each match carries the createdDate its listing gave.
      */
-    interface Pages { String read(String region, String position, String target); }
+    interface Pages { String read(String region, String position, Target target); }
     /** The proxy URL of a REST API's deployed stage, in the form a created gateway reports; null when it has none. */
     interface DeployedStages { String proxyUrl(String region, String apiId); }
     interface Creator { DeployedGateway create(String targetUrl, String region, String stageName) throws Exception; }
-    interface Mapper { JsonObject add(String targetUrl, List<DeployedGateway> gateways, BooleanSupplier active); }
+    interface Mapper { JsonObject add(Target target, List<DeployedGateway> gateways, BooleanSupplier active); }
 
     enum Check { NO_MATCH, MATCH, UNKNOWN }
     /** A REST API the check found for the target, and when it was created (null when its listing gave no date). */
@@ -155,7 +162,7 @@ final class GatewayCreation {
         for (DeployedGateway c : mappable) {
             if (c != null) gateways.add(c);
         }
-        if (addToMapping && !gateways.isEmpty()) job.trailer("mapping", addToMapping(draft.targetUrl(), gateways, active));
+        if (addToMapping && !gateways.isEmpty()) job.trailer("mapping", addToMapping(draft.target(), gateways, active));
     }
 
     /** mappable: the region's gateway to add to the mapping, if there is one. */
@@ -165,7 +172,7 @@ final class GatewayCreation {
         String region = r.get("region").getAsString();
         if (!active.getAsBoolean()) return failed(r, "SessionChanged");
         phase.accept("CHECKING");
-        Lookup lookup = check(draft.targetUrl(), region, pages, active);
+        Lookup lookup = check(draft.target(), region, pages, active);
         if (lookup.check() == Check.MATCH) {
             r.addProperty("status", "EXISTS");
             JsonArray ids = new JsonArray();
@@ -213,14 +220,14 @@ final class GatewayCreation {
         return null;
     }
 
-    private JsonObject addToMapping(String targetUrl, List<DeployedGateway> created, BooleanSupplier active) {
+    private JsonObject addToMapping(Target target, List<DeployedGateway> created, BooleanSupplier active) {
         JsonObject failure = new JsonObject();
         if (!mappingAllowed.getAsBoolean()) {
             failure.addProperty("error", "MappingAccessDisabled");
             return failure;
         }
         try {
-            return mapper.add(targetUrl, List.copyOf(created), active);
+            return mapper.add(target, List.copyOf(created), active);
         } catch (RuntimeException e) {
             failure.addProperty("error", active.getAsBoolean() ? "InternalError" : "SessionChanged");
             return failure;
@@ -243,14 +250,14 @@ final class GatewayCreation {
     }
 
     // Only a complete, exhausted REST inventory is evidence that the target has no rotator-style match.
-    static Lookup check(String targetUrl, String region, Pages pages, BooleanSupplier active) {
+    static Lookup check(Target target, String region, Pages pages, BooleanSupplier active) {
         String token = "";
         Set<String> seen = new HashSet<>();
         List<Match> matches = new ArrayList<>();
         boolean unknown = true;
         try {
             for (int i = 0; i < 100 && active.getAsBoolean(); i++) {
-                var page = JsonParser.parseString(pages.read(region, token, targetUrl)).getAsJsonObject();
+                var page = JsonParser.parseString(pages.read(region, token, target)).getAsJsonObject();
                 if (!region.equals(page.get("region").getAsString()) || !"REST".equals(page.get("kind").getAsString())
                         || "ERROR".equals(page.get("status").getAsString())) {
                     break;
