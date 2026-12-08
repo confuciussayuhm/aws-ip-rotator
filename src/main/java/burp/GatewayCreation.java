@@ -32,10 +32,7 @@ final class GatewayCreation {
 
     record Draft(String targetUrl, String stageName, List<String> regions) {
         Draft {
-            if (targetUrl == null || targetUrl.length() > 2048 || !targetUrl.chars().allMatch(c -> c >= 33 && c <= 126)
-                    || !GatewayInventory.validTarget(targetUrl)) {
-                throw new IllegalArgumentException("Supply one literal HTTP(S) base URL without credentials, query or fragment.");
-            }
+            Target.parse(targetUrl);
             if (stageName == null || !stageName.matches("[a-zA-Z0-9_-]{1,128}") || AwsIpRotatorExtension.isStagNameBanned(stageName)) {
                 throw new IllegalArgumentException("Supply a stage name accepted by the Create Gateway dialog.");
             }

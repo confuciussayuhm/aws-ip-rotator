@@ -1344,7 +1344,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             }
 
             try {
-                new URL(targetUrl);
+                Target.parse(targetUrl);
 
                 logging.logToOutput("Creating gateways in " + selectedRegions.size() + " region(s) (parallel execution)...");
 
@@ -1454,10 +1454,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                 worker.execute();
 
-            } catch (MalformedURLException ex) {
+            } catch (IllegalArgumentException ex) {
                 JOptionPane.showMessageDialog(mainPanel,
-                    "Invalid URL format!",
-                    "Error",
+                    ex.getMessage(),
+                    "Invalid Target URL",
                     JOptionPane.ERROR_MESSAGE);
             }
         }
@@ -2353,7 +2353,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             final String targetUrl = newTargetUrl.trim();
 
             try {
-                new URL(targetUrl);
+                Target.parse(targetUrl);
 
                 logging.logToOutput("Updating gateway " + apiId + " (background operation)...");
 
@@ -2395,10 +2395,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                 worker.execute();
 
-            } catch (MalformedURLException ex) {
+            } catch (IllegalArgumentException ex) {
                 JOptionPane.showMessageDialog(mainPanel,
-                    "Invalid URL format!",
-                    "Error",
+                    ex.getMessage(),
+                    "Invalid Target URL",
                     JOptionPane.ERROR_MESSAGE);
             }
         }

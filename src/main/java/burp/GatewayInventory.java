@@ -20,7 +20,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -220,11 +219,7 @@ public final class GatewayInventory {
         }
         Target target = null;
         if (targetUrl != null && !targetUrl.isEmpty()) {
-            try {
-                target = Target.parse(targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl);
-            } catch (IllegalArgumentException e) {
-                throw new IllegalArgumentException("Supply one literal HTTP(S) base URL without credentials, query or fragment.");
-            }
+            target = Target.parse(targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl);
         }
         Target filter = target;
         Predicate<String> named = target == null ? name -> true : target.gatewayName()::equalsIgnoreCase;
@@ -349,11 +344,6 @@ public final class GatewayInventory {
         if (!stages.hasItem() || stages.item().isEmpty()) return null;
         // The Burp UI routes through the first stage AWS returns.
         return String.format("https://%s.execute-api.%s.amazonaws.com/%s/", apiId, region, stages.item().get(0).stageName());
-    }
-
-    static boolean validTarget(String url) {
-        try { Target.parse(url); return true; }
-        catch (IllegalArgumentException e) { return false; }
     }
 
     private static String emptyToNull(String s) { return s == null || s.isEmpty() ? null : s; }

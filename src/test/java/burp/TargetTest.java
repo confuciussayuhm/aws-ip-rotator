@@ -10,4 +10,30 @@ class TargetTest {
         assertEquals("aws_ip_rotator_my_host_example_com", Target.parse("https://my_host.example.com/base").gatewayName());
         assertEquals("aws_ip_rotator_my_host_example_com", AwsIpRotatorManager.gatewayName("https://My_Host.example.com:8443/base/"));
     }
+
+    @Test void hostWithAnUnderscoreKeepsItsPortAndPath() {
+        assertEquals(new Target("https", "my_host.example.com", 8443, "/base/"), Target.parse("https://My_Host.example.com:8443/base/"));
+        assertEquals(new Target("http", "_dmarc.example.com", 80, ""), Target.parse("http://_dmarc.example.com"));
+        assertEquals(Target.parse("https://my_host.example.com/base"), Target.parse("HTTPS://MY_HOST.example.com:443/base"));
+    }
+
+    @Test void ordinaryHostsExplicitPortsAndPathsParseAsBefore() {
+        assertEquals(new Target("https", "target.example", 443, "/base"), Target.parse("https://target.example/base"));
+        assertEquals(new Target("http", "a.b.example", 8080, ""), Target.parse("http://a.b.example:8080"));
+        assertEquals(new Target("https", "target.example", 443, "/x/"), Target.parse("HTTPS://Target.Example:443/x/"));
+        assertEquals(new Target("https", "[::1]", 8443, "/x"), Target.parse("https://[::1]:8443/x"));
+        assertEquals(new Target("http", "10.0.0.1", 80, "/a%20b/"), Target.parse("http://10.0.0.1/a%20b/"));
+    }
+
+    @Test void everyTargetThatIsRefusedGetsTheMessageMcpCreationGives() {
+        for (String text : new String[]{"ftp://x.example", "https://u:p@x.example", "https://u:p@my_host.example.com",
+                "https://x.example/?q=1", "https://x.example/#f", "https://my_host.example.com/?q=1", "x.example", "https:///base",
+                "https://x.example:0", "https://x.example:65536", "https://my_host.example.com:65536", "https://x.example:/",
+                "https://my_host.example.com:", "https://my_host.example.com:port", "https://my host.example.com",
+                "https://my_host..example.com", "https://x.example/ü", "https://bücher.example",
+                "https://x.example/" + "a".repeat(2048 - 18 + 1), null}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> Target.parse(text), text);
+            assertEquals("Supply one literal HTTP(S) base URL without credentials, query or fragment.", e.getMessage(), text);
+        }
+    }
 }

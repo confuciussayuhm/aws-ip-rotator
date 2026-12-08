@@ -1,6 +1,7 @@
 package burp;
 
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.Locale;
 
 /**
@@ -9,8 +10,21 @@ import java.util.Locale;
  * missing port is the scheme's default.
  */
 record Target(String scheme, String host, int port, String rawPath) {
+    /** Why a text is no target, in the UI and over MCP alike. It never repeats the text. */
+    static final String INVALID = "Supply one literal HTTP(S) base URL without credentials, query or fragment.";
+
+    /** @throws IllegalArgumentException with {@link #INVALID} when text is no target */
     static Target parse(String text) {
-        URI uri = URI.create(text);
+        // A literal URL: printable ASCII, at most 2048 characters. A host or path in another script is percent-encoded.
+        if (text == null || text.length() > 2048 || !text.chars().allMatch(c -> c >= 33 && c <= 126)) {
+            throw new IllegalArgumentException(INVALID);
+        }
+        URI uri;
+        try {
+            uri = new URI(text);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException(INVALID);
+        }
         String scheme = uri.getScheme();
         String authority = uri.getRawAuthority();
         // java.net.URI reads a host only in RFC 2396's grammar, which has no underscore, while DNS names and
@@ -21,7 +35,7 @@ record Target(String scheme, String host, int port, String rawPath) {
                 || server.getHost() == null || server.getRawUserInfo() != null || uri.getRawQuery() != null
                 || uri.getRawFragment() != null || server.getPort() == 0 || server.getPort() > 65535
                 || authority.endsWith(":")) {
-            throw new IllegalArgumentException("Expected a literal HTTP(S) backend URL");
+            throw new IllegalArgumentException(INVALID);
         }
         // With no user info, the authority starts with the host, underscores included.
         String host = authority.substring(0, server.getHost().length());
