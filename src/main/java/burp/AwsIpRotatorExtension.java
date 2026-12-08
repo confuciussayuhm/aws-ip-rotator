@@ -22,7 +22,6 @@ import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -646,7 +645,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             String region = extractRegionFromUrl(gatewayUrl);
 
             try {
-                new URL(gatewayUrl);
+                // The store refuses a URL the rotator cannot send to, saying why
                 GatewayConfig gateway = new GatewayConfig(gatewayUrl, region);
                 config.mappings.addGateway(dc.getDomain(), gateway);
                 mappingsTableModel.setValueAt(dc.getGatewayCount(), row, 1);
@@ -654,10 +653,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     gateway.getGatewayUrl(), gateway.getRegion(), gateway.getWeight()));
                 logging.logToOutput("Added gateway to " + dc.getDomain() + ": " + gatewayUrl + " (region: " + region + ")");
                 saveDomainMappings();
-            } catch (MalformedURLException ex) {
+            } catch (IllegalArgumentException ex) {
                 JOptionPane.showMessageDialog(mainPanel,
-                    "Invalid URL format!",
-                    "Error",
+                    ex.getMessage(),
+                    "Invalid Gateway URL",
                     JOptionPane.ERROR_MESSAGE);
             }
         }
@@ -2095,6 +2094,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     int totalCreated = 0;
                     int totalFailed = 0;
                     int domainsWithGateways = 0;
+                    // Why each created gateway the mapping store refused was left out of its mapping
+                    List<String> notMapped = new ArrayList<>();
 
                     // Process results: create/update domain configs and UI tables
                     for (HostInfo host : selectedHosts) {
@@ -2122,7 +2123,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         for (AwsIpRotatorManager.AwsIpRotatorGateway gw : gateways) {
                             String proxyUrl = GatewayConfig.mappingUrl(gw.proxyUrl);
                             String region = extractRegionFromUrl(proxyUrl);
-                            config.mappings.addGateway(host.domain, new GatewayConfig(proxyUrl, region), target);
+                            try {
+                                config.mappings.addGateway(host.domain, new GatewayConfig(proxyUrl, region), target);
+                            } catch (IllegalArgumentException e) {
+                                notMapped.add(host.domain + ": " + e.getMessage());
+                                logging.logToError("Mass setup left a gateway out of mapping " + host.domain + ": " + e.getMessage());
+                            }
 
                             // Add to AWS Gateways table
                             gatewaysTableModel.addRow(new Object[]{
@@ -2162,12 +2168,17 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     if (totalFailed > 0) {
                         summary.append(", ").append(totalFailed).append(" failed");
                     }
+                    if (!notMapped.isEmpty()) {
+                        summary.append("\n\nCreated but not added to a domain mapping:");
+                        for (String reason : notMapped) summary.append("\n- ").append(reason);
+                    }
                     if (cancelled.get()) {
                         summary.append("\n\n(Operation was cancelled)");
                     }
 
-                    String title = (totalFailed == 0) ? "Mass Setup Complete" : "Mass Setup Complete (with errors)";
-                    int messageType = (totalFailed == 0) ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
+                    boolean clean = totalFailed == 0 && notMapped.isEmpty();
+                    String title = clean ? "Mass Setup Complete" : "Mass Setup Complete (with errors)";
+                    int messageType = clean ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
                     JOptionPane.showMessageDialog(mainPanel, summary.toString(), title, messageType);
 
                     logging.logToOutput("Mass gateway setup complete: " + totalCreated + " created, " + totalFailed + " failed");
