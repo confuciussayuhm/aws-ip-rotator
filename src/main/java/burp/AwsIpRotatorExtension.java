@@ -69,7 +69,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private JPanel mainPanel;
     private DefaultTableModel gatewaysTableModel;
     private MappingTableModel mappingsTableModel;
-    private MappingGatewayList gatewayRows;
+    private MappingGatewayList mappingGateways;
     private MappingUpdates mappingUpdates;
     private JButton refreshButton;
     private JButton deleteButton;
@@ -89,7 +89,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         mappingUpdates = new MappingUpdates(config.mappings, () -> config.enabled, mapping -> mappingsTableModel.show(mapping),
                 this::mappingsChanged, logging::logToOutput);
         // The Domain Mappings gateway list follows the store, so it shows every change to the selected mapping.
-        gatewayRows = new MappingGatewayList(config.mappings);
+        mappingGateways = new MappingGatewayList(config.mappings);
 
         // The AWS Configuration settings and MCP opt-ins this project saved; the tabs fill from them as they are built.
         settings = new ProjectSettings(api.persistence().extensionData(), PersistedObject::persistedObject);
@@ -449,11 +449,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
             }
         });
         // The selected gateway stays selected while the rows change around it, such as after a weight edit.
-        gatewayRows.onChange(() -> {
+        mappingGateways.onChange(() -> {
             GatewayConfig chosen = gatewayList.getSelectedValue();
             gatewayListModel.clear();
-            gatewayListModel.addAll(gatewayRows.rows());
-            int row = gatewayRows.rowOf(chosen);
+            gatewayListModel.addAll(mappingGateways.rows());
+            int row = mappingGateways.rowOf(chosen);
             if (row >= 0) gatewayList.setSelectedIndex(row);
         });
         JScrollPane gatewayScrollPane = new JScrollPane(gatewayList);
@@ -489,7 +489,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             if (e.getValueIsAdjusting()) return;
             int row = MappingTableModel.selectedModelRow(domainsTable);
             DomainConfig dc = row >= 0 ? mappingsTableModel.mappingAt(row) : null;
-            gatewayRows.select(dc == null ? null : dc.getDomain());
+            mappingGateways.select(dc == null ? null : dc.getDomain());
             if (dc != null) strategyCombo.setSelectedItem(dc.getStrategy());
         });
 
@@ -590,7 +590,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         removeGatewayButton.addActionListener(e -> {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             DomainConfig dc = row >= 0 ? mappingsTableModel.mappingAt(row) : null;
-            GatewayConfig gateway = dc == null ? null : gatewayRows.remove(gatewayList.getSelectedIndex());
+            GatewayConfig gateway = dc == null ? null : mappingGateways.remove(gatewayList.getSelectedIndex());
             if (gateway == null) {
                 JOptionPane.showMessageDialog(mainPanel,
                     "Please select a domain and gateway to remove",
@@ -673,7 +673,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private void addGatewayToDomain(String domain, GatewayConfig gateway, Target target) {
         MappingGatewayList.Addition addition;
         try {
-            addition = gatewayRows.add(domain, gateway, target);
+            addition = mappingGateways.add(domain, gateway, target);
         } catch (IllegalArgumentException ex) {
             JOptionPane.showMessageDialog(mainPanel,
                 ex.getMessage(),
@@ -718,7 +718,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                 // Change the weight in place: the gateway keeps its place in the mapping and is not added again. The
                 // dialog lets other changes run meanwhile, so the gateway is named by its URL, not its row.
-                if (!gatewayRows.setWeight(gateway, weight)) {
+                if (!mappingGateways.setWeight(gateway, weight)) {
                     JOptionPane.showMessageDialog(mainPanel,
                         "The mapping " + dc.getDomain() + " no longer holds the gateway " + gateway.getGatewayUrl()
                             + ", so its weight was not changed.",
@@ -1836,7 +1836,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // The host's mapping, whatever case the target URL writes the host in
         boolean isNewDomain = config.mappings.find(domain) == null;
-        var addition = gatewayRows.add(domain, new GatewayConfig(proxyUrl, region), target);
+        var addition = mappingGateways.add(domain, new GatewayConfig(proxyUrl, region), target);
         if (!addition.added()) throw new IllegalArgumentException(addition.message());
         DomainConfig dc = config.mappings.find(domain);
         mappingsTableModel.show(dc);

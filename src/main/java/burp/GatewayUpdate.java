@@ -39,7 +39,7 @@ final class GatewayUpdate {
     record Result(boolean updated, Target previousTarget, String message) {}
 
     /** One HTTP proxy integration to repoint: its resource and method, the URI it has, and the one it gets. */
-    private record Wiring(String resourceId, String path, String method, String previousUri, String newUri) {
+    private record ProxyIntegration(String resourceId, String path, String method, String previousUri, String newUri) {
         String step() { return "updating the " + path + " " + method + " integration"; }
     }
 
@@ -59,7 +59,7 @@ final class GatewayUpdate {
         private final ApiGatewayClient client;
         private final String id;
         private final String where;
-        private final List<Wiring> changed = new ArrayList<>();
+        private final List<ProxyIntegration> changed = new ArrayList<>();
         private final List<Stage> deployed = new ArrayList<>();
         /** The target as AWS holds it, for the messages; null until read. */
         private String previous;
@@ -74,7 +74,7 @@ final class GatewayUpdate {
 
         Result update(Target target) {
             List<Stage> stages;
-            List<Wiring> wirings;
+            List<ProxyIntegration> integrations;
             try {
                 previous = GatewayInventory.rotatorBackend(client, id);
                 if (previous == null) {
@@ -87,18 +87,18 @@ final class GatewayUpdate {
                     return new Result(false, previousTarget, where + " has no stage to deploy, so no URL would serve "
                             + target.url() + ". Nothing was changed.");
                 }
-                wirings = wirings(target);
+                integrations = integrations(target);
             } catch (RuntimeException e) {
                 return new Result(false, null, "Update Gateway could not read " + where + ": " + e.getMessage()
                         + ". Nothing was changed.");
             }
 
-            for (Wiring wiring : wirings) {
-                changed.add(wiring);
+            for (ProxyIntegration integration : integrations) {
+                changed.add(integration);
                 try {
-                    repoint(wiring, wiring.newUri());
+                    repoint(integration, integration.newUri());
                 } catch (RuntimeException e) {
-                    return failed(wiring.step(), e);
+                    return failed(integration.step(), e);
                 }
             }
             // One deployment, which every stage then takes: AWS lets an account create about one deployment every five
@@ -132,8 +132,8 @@ final class GatewayUpdate {
         }
 
         /** The HTTP proxy integrations of the root's methods, and the /{proxy+} ANY one the AWS Gateways table reads. */
-        private List<Wiring> wirings(Target target) {
-            List<Wiring> wirings = new ArrayList<>();
+        private List<ProxyIntegration> integrations(Target target) {
+            List<ProxyIntegration> integrations = new ArrayList<>();
             String position = null;
             Set<String> seen = new HashSet<>();
             do {
@@ -142,17 +142,18 @@ final class GatewayUpdate {
                     if ("/".equals(resource.path())) {
                         for (String method : resource.resourceMethods().keySet()) {
                             String uri = proxyUri(resource.id(), method);
-                            if (uri != null) wirings.add(new Wiring(resource.id(), "/", method, uri, target.url() + "/"));
+                            if (uri == null) continue;
+                            integrations.add(new ProxyIntegration(resource.id(), "/", method, uri, target.url() + "/"));
                         }
                     } else if ("/{proxy+}".equals(resource.path())) {
                         String uri = proxyUri(resource.id(), "ANY");
-                        wirings.add(new Wiring(resource.id(), "/{proxy+}", "ANY", uri, target.url() + "/{proxy}"));
+                        integrations.add(new ProxyIntegration(resource.id(), "/{proxy+}", "ANY", uri, target.url() + "/{proxy}"));
                     }
                 }
                 position = page.position() == null || page.position().isEmpty() ? null : page.position();
                 if (position != null && !seen.add(position)) throw new IllegalStateException("Resource pagination stalled");
             } while (position != null);
-            return wirings;
+            return integrations;
         }
 
         /** The URI of a method's integration when it is an HTTP proxy to the internet, else null. */
@@ -162,8 +163,8 @@ final class GatewayUpdate {
             return proxy ? integration.uri() : null;
         }
 
-        private void repoint(Wiring wiring, String uri) {
-            client.updateIntegration(b -> b.restApiId(id).resourceId(wiring.resourceId()).httpMethod(wiring.method())
+        private void repoint(ProxyIntegration integration, String uri) {
+            client.updateIntegration(b -> b.restApiId(id).resourceId(integration.resourceId()).httpMethod(integration.method())
                     .patchOperations(PatchOperation.builder().op(Op.REPLACE).path("/uri").value(uri).build()));
         }
 
@@ -193,12 +194,12 @@ final class GatewayUpdate {
                 }
             }
             for (int i = changed.size() - 1; i >= 0; i--) {
-                Wiring wiring = changed.get(i);
+                ProxyIntegration integration = changed.get(i);
                 try {
-                    repoint(wiring, wiring.previousUri());
+                    repoint(integration, integration.previousUri());
                 } catch (RuntimeException e) {
                     if (restoreStep == null) {
-                        restoreStep = "putting back the " + wiring.path() + " " + wiring.method() + " integration";
+                        restoreStep = "putting back the " + integration.path() + " " + integration.method() + " integration";
                         restoreError = e.getMessage();
                     }
                 }

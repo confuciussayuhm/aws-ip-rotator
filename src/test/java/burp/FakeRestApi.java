@@ -19,12 +19,13 @@ final class FakeRestApi implements ApiGatewayClient {
     static final String PROXY = "proxy-id";
     private static final Map<String, String> PATHS = Map.of(ROOT, "/", PROXY, "/{proxy+}");
 
-    private record Wire(IntegrationType type, String uri) {}
+    /** The integration a method holds: its type and the URI it sends requests to. */
+    private record MethodIntegration(IntegrationType type, String uri) {}
 
     final String id;
-    private final Map<String, Map<String, Wire>> methods = new LinkedHashMap<>();
+    private final Map<String, Map<String, MethodIntegration>> methods = new LinkedHashMap<>();
     private final Map<String, String> stages = new LinkedHashMap<>();
-    private final Map<String, Map<String, Map<String, Wire>>> deployments = new HashMap<>();
+    private final Map<String, Map<String, Map<String, MethodIntegration>>> deployments = new HashMap<>();
     private final List<String> failing = new ArrayList<>();
     /** Each change call made, as "updateIntegration / GET uri", "createDeployment", "createDeployment stage" or "updateStage stage id". */
     final List<String> changes = new ArrayList<>();
@@ -33,14 +34,14 @@ final class FakeRestApi implements ApiGatewayClient {
     /** A REST API made the way the rotator makes one for target, deployed once to each stage. */
     FakeRestApi(String id, String target, String... stageNames) {
         this.id = id;
-        methods.put(ROOT, new LinkedHashMap<>(Map.of("GET", new Wire(IntegrationType.HTTP_PROXY, target + "/"))));
-        methods.put(PROXY, new LinkedHashMap<>(Map.of("ANY", new Wire(IntegrationType.HTTP_PROXY, target + "/{proxy}"))));
+        methods.put(ROOT, new LinkedHashMap<>(Map.of("GET", new MethodIntegration(IntegrationType.HTTP_PROXY, target + "/"))));
+        methods.put(PROXY, new LinkedHashMap<>(Map.of("ANY", new MethodIntegration(IntegrationType.HTTP_PROXY, target + "/{proxy}"))));
         deployments.put("dep-0", snapshot());
         for (String stage : stageNames) stages.put(stage, "dep-0");
     }
 
     FakeRestApi method(String resource, String method, IntegrationType type, String uri) {
-        methods.get(resource).put(method, new Wire(type, uri));
+        methods.get(resource).put(method, new MethodIntegration(type, uri));
         deployments.put("dep-0", snapshot());
         return this;
     }
@@ -62,8 +63,8 @@ final class FakeRestApi implements ApiGatewayClient {
         return methods.get(resource).get(method).uri();
     }
 
-    private Map<String, Map<String, Wire>> snapshot() {
-        Map<String, Map<String, Wire>> copy = new LinkedHashMap<>();
+    private Map<String, Map<String, MethodIntegration>> snapshot() {
+        Map<String, Map<String, MethodIntegration>> copy = new LinkedHashMap<>();
         methods.forEach((resource, byMethod) -> copy.put(resource, new LinkedHashMap<>(byMethod)));
         return copy;
     }
@@ -94,22 +95,22 @@ final class FakeRestApi implements ApiGatewayClient {
 
     @Override public GetIntegrationResponse getIntegration(GetIntegrationRequest request) {
         known(request.restApiId());
-        Wire wire = methods.getOrDefault(request.resourceId(), Map.of()).get(request.httpMethod());
-        if (wire == null) throw NotFoundException.builder().statusCode(404).message("Invalid Method identifier specified").build();
-        return GetIntegrationResponse.builder().type(wire.type()).connectionType(ConnectionType.INTERNET).uri(wire.uri()).build();
+        MethodIntegration integration = methods.getOrDefault(request.resourceId(), Map.of()).get(request.httpMethod());
+        if (integration == null) throw NotFoundException.builder().statusCode(404).message("Invalid Method identifier specified").build();
+        return GetIntegrationResponse.builder().type(integration.type()).connectionType(ConnectionType.INTERNET).uri(integration.uri()).build();
     }
 
     @Override public UpdateIntegrationResponse updateIntegration(UpdateIntegrationRequest request) {
         known(request.restApiId());
         var byMethod = methods.get(request.resourceId());
-        Wire wire = byMethod == null ? null : byMethod.get(request.httpMethod());
-        if (wire == null) throw NotFoundException.builder().statusCode(404).message("Invalid Integration identifier specified").build();
+        MethodIntegration integration = byMethod == null ? null : byMethod.get(request.httpMethod());
+        if (integration == null) throw NotFoundException.builder().statusCode(404).message("Invalid Integration identifier specified").build();
         PatchOperation patch = request.patchOperations().get(0);
         if (request.patchOperations().size() != 1 || patch.op() != Op.REPLACE || !"/uri".equals(patch.path())) {
             throw new AssertionError("Unexpected integration patch " + request.patchOperations());
         }
         change("updateIntegration " + PATHS.get(request.resourceId()) + " " + request.httpMethod() + " " + patch.value());
-        byMethod.put(request.httpMethod(), new Wire(wire.type(), patch.value()));
+        byMethod.put(request.httpMethod(), new MethodIntegration(integration.type(), patch.value()));
         return UpdateIntegrationResponse.builder().uri(patch.value()).build();
     }
 
