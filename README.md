@@ -32,6 +32,7 @@ Inspired by [fireprox](https://github.com/ustayready/fireprox) by [@ustayready](
 
 **Persistence**
 - Domain mappings, gateway assignments, rotation strategies, and enable state are saved to the Burp project file and restored on load
+- The AWS Configuration settings, including the secret key in plain text, both MCP opt-ins and the last stage and region choices of the two gateway dialogs are saved too, and the project reconnects to AWS when it opens (see [What the project saves](#what-the-project-saves))
 - One mapping per host, whatever case the host is written in (see [Configure Domain Mappings](#3-configure-domain-mappings))
 
 ## Prerequisites
@@ -69,11 +70,23 @@ Open the **AWS IP Rotator** tab > **AWS Configuration** sub-tab. Choose an authe
 | **AWS Profile** | Named profile from `~/.aws/credentials` |
 | **Access Key & Secret** | Explicit key pair entered in the UI |
 
-Click **Test Connection to AWS** to validate. Credentials are not stored by the extension.
+Click **Test Connection to AWS** to validate. When the test connects, the Burp project saves the method, profile name, access key, secret key and region; a failed test leaves the saved ones as they were.
+
+#### What the project saves
+
+The Burp project file keeps, in the extension's own project data:
+
+- the AWS Configuration settings from the last **Test Connection to AWS** that connected: authentication method, profile name, access key, **secret key** and region;
+- both MCP checkboxes, **Allow MCP gateway inventory, creation and cleanup** and **Allow MCP to list and change mappings**, each as you last left it;
+- the stage name and region choices last used in the **Create Gateway** dialog, and separately those last used in the mass setup dialog, saved when you click **Create** or **Setup**.
+
+**The secret key is saved in the project file in plain text.** Anyone who has the project file has the key: sharing the project file shares your AWS credentials. For a project you will share, use **Default Credentials** or **AWS Profile**: once a test connects with either, the project no longer saves a key. Otherwise rotate the key after sharing.
+
+When the project opens, the AWS Configuration tab shows the saved settings and the extension connects to AWS with them in the background, without holding up Burp; the output log says when it has connected. **Allow MCP to list and change mappings** is ticked again straight away if it was saved ticked. **Allow MCP gateway inventory, creation and cleanup**, if it was saved ticked, is ticked again only once that connection succeeds, so `burp-mcp-server` can use the gateway tools right after the project opens. If the connection fails, the error log says why, the fields stay filled, and the box stays off until **Test Connection to AWS** connects. A project with no saved settings, such as one from an older version, opens with empty fields and both boxes off, and makes no connection.
 
 #### Account inventory, creation and cleanup through Burp MCP (optional)
 
-Load the matching `burp-mcp-server` extension in the **same Burp instance**. After a successful AWS connection, select **Allow MCP gateway inventory, creation and cleanup** in AWS Configuration. MCP calls then act directly, with no prompt in Burp. Reconnecting clears this opt-in. This uses the existing Burp MCP listener and an in-process JMX bean; no second port or AWS credentials in the MCP client are needed. Keep the listener on loopback, restrict who can access it, and do not expose the JVM management server to untrusted clients. API names and IDs are account data.
+Load the matching `burp-mcp-server` extension in the **same Burp instance**. After a successful AWS connection, select **Allow MCP gateway inventory, creation and cleanup** in AWS Configuration. MCP calls then act directly, with no prompt in Burp. Reconnecting with **Test Connection to AWS** clears this opt-in, in the project too; the project's own connection when it opens keeps it (see [What the project saves](#what-the-project-saves)). This uses the existing Burp MCP listener and an in-process JMX bean; no second port or AWS credentials in the MCP client are needed. Keep the listener on loopback, restrict who can access it, and do not expose the JVM management server to untrusted clients. API names and IDs are account data.
 
 1. **Inventory:** `list_aws_gateway_regions` returns the SDK-supported regions in the connected partition, by API family. For `list_aws_gateways`, request each family (`REST` or `V2`, which covers HTTP and WebSocket APIs) in each returned region and follow `nextPosition` until null. This is AWS inventory, not the local domain-mapping list. A `targetUrl` filter (REST only) matches gateways by the rotator's naming: a filtered page covers up to 500 APIs and keeps only those named `aws_ip_rotator_<host with dots as underscores>` whose backend is that URL without its path (`https://api.example.com/v2` and `https://api.example.com` find the same gateways, as gateways are made for a whole host; see step 4), so it stays fast however many other APIs the account holds. A gateway renamed, or made by another tool under another name, is not found by `targetUrl`; list without it to see every API. `ERROR` and `PARTIAL` mean coverage is incomplete; an inaccessible or disabled region is not an empty region.
 2. **Rotator gateways:** `list_rotator_gateways` lists every rotator gateway in the account across the 16 regions of the Create Gateway form (or the `regions` you pass), with each one's backend `targetUrl` and `proxyUrl`. Pass `targetUrl` to check whether a gateway already exists for an endpoint. `targetUrl` matches gateways by the rotator's naming, like the check before creation: only APIs named `aws_ip_rotator_<host with dots as underscores>` are read and kept when their backend is that URL without its path, so a region full of other APIs costs one inventory read. A gateway renamed, or made by another tool under another name, is found only by listing without `targetUrl`. A rotator gateway is any REST API with the shape this extension creates (the same rule as the AWS Gateways table), whoever created it and from whichever Burp project. Only `complete: true` means every region was read in full; a `PARTIAL`, `ERROR` or `TIMEOUT` region is not an empty one. No request is sent to the backend URL.
@@ -94,6 +107,8 @@ The AWS principal needs API Gateway control-plane `apigateway:GET` for connectio
 3. Set the stage name (default: `v1`) — see [Stage Name Security](#stage-name-security) below
 4. Choose a single region or check **Create in multiple regions** (use **Select All Regions** for all 16)
 5. Click **Create** — gateways are provisioned in parallel (~2-3s regardless of count)
+
+The dialog opens with the stage name and regions last used in it in this project; the mass setup dialog below keeps its own.
 
 A gateway is made for a whole host, so the path of the target URL is dropped: `https://api.example.com/v2` gets a gateway for `https://api.example.com`, and the result dialog says so. A domain mapping sends every request for its host through one of its gateways and keeps the request's own path, so a gateway made for `/v2` would send a request for `/users` to `/v2/users`, and another gateway of the same mapping would not. **Update Gateway** drops the path the same way. Mass setup takes only the host of each request.
 
@@ -135,7 +150,7 @@ The project file keeps the separate records until the mappings are next saved, w
 
 In **Configured Domains**, uncheck **Enabled** to pause just that domain. Recheck it to resume without losing the gateways, weights, or strategy. The setting is saved with the Burp project. New domains and mappings from older projects start checked. The master switch overrides every row but does not change its checkbox. A paused mapping passes new requests through unchanged; it does **not** block them or cancel requests already in flight.
 
-To share these local settings with MCP, select **Allow MCP to list and change mappings** on this tab. No AWS credentials or connection are required for these two tools. `list_domain_mappings` reports the saved setting (`enabled`) and whether the master switch, mapping, and gateway count currently permit rotation (`effective`). `set_domain_mapping_state` takes one domain from the list, in any case, and an explicit Boolean, and applies the change directly: the checkbox updates and the setting is saved with the project. Neither tool provisions gateways or turns on the master switch. With this opt-in, `test_aws_gateways` can also test every gateway of one mapping by `domain` (see step 5 of the MCP section above). This opt-in is separate from account inventory and is off when the extension loads.
+To share these local settings with MCP, select **Allow MCP to list and change mappings** on this tab. No AWS credentials or connection are required for these two tools. `list_domain_mappings` reports the saved setting (`enabled`) and whether the master switch, mapping, and gateway count currently permit rotation (`effective`). `set_domain_mapping_state` takes one domain from the list, in any case, and an explicit Boolean, and applies the change directly: the checkbox updates and the setting is saved with the project. Neither tool provisions gateways or turns on the master switch. With this opt-in, `test_aws_gateways` can also test every gateway of one mapping by `domain` (see step 5 of the MCP section above). This opt-in is separate from account inventory. The project saves it, and it is on again when the project opens if you left it on.
 
 To import domains without creating gateways: right-click requests > **Send to AWS IP Rotator > Add Domain Mappings**. This creates empty domain entries you can wire up to gateways later.
 
