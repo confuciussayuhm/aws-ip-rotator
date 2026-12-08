@@ -15,7 +15,8 @@ record Target(String scheme, String host, int port, String rawPath) {
 
     /** @throws IllegalArgumentException with {@link #INVALID} when text is no target */
     static Target parse(String text) {
-        // A literal URL: printable ASCII, at most 2048 characters. A host or path in another script is percent-encoded.
+        // A literal URL: printable ASCII, at most 2048 characters. A path in another script is percent-encoded. A host in
+        // another script is written in its xn-- form: java.net.URI reads no host from a percent-encoded one.
         if (text == null || text.length() > 2048 || !text.chars().allMatch(c -> c >= 33 && c <= 126)) {
             throw new IllegalArgumentException(INVALID);
         }
