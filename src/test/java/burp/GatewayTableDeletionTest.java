@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -18,13 +19,14 @@ class GatewayTableDeletionTest {
     private final Map<String, DomainConfig> domains = new LinkedHashMap<>();
     private final Map<String, Exception> refusals = new ConcurrentHashMap<>();
     private final List<String> deletedInAws = Collections.synchronizedList(new ArrayList<>());
+    private final List<String> rowsRemoved = Collections.synchronizedList(new ArrayList<>());
     private final GatewayTableDeletion deletion = new GatewayTableDeletion(
             (apiId, region) -> {
                 if (refusals.containsKey(apiId)) throw refusals.get(apiId);
                 deletedInAws.add(apiId);
             },
             gateway -> MappingRemoval.remove(domains, gateway, true),
-            gateway -> { });
+            gateway -> rowsRemoved.add(gateway.id()));
 
     @Test void deletingOneGatewayRemovesItsUrlFromEveryMappingThatHeldIt() {
         map("alpha.example", mapped("east1", US), mapped("west1", EU));
@@ -36,6 +38,21 @@ class GatewayTableDeletionTest {
         assertEquals(List.of("east1"), deletedInAws);
         assertEquals(List.of(stageUrl("west1", EU)), mappedUrls("alpha.example"));
         assertEquals(List.of(), mappedUrls("zulu.example"));
+    }
+
+    @Test void deletingSeveralGatewaysUnmapsEachOneAwsAcceptedAndLeavesTheRefusedOneMapped() {
+        map("alpha.example", mapped("east1", US), mapped("west1", EU), mapped("east2", US));
+        map("zulu.example", mapped("west1", EU), mapped("east2", US));
+        refusals.put("west1", new Exception("BadRequestException: Active stages pointing to this deployment"));
+
+        var failures = deletion.delete(List.of(row("east1", US), row("west1", EU), row("east2", US)));
+
+        assertEquals(List.of("aws_ip_rotator_target_example (west1) - eu-west-1: "
+                + "BadRequestException: Active stages pointing to this deployment"), failures);
+        assertEquals(Set.of("east1", "east2"), Set.copyOf(deletedInAws));
+        assertEquals(Set.of("east1", "east2"), Set.copyOf(rowsRemoved));
+        assertEquals(List.of(stageUrl("west1", EU)), mappedUrls("alpha.example"));
+        assertEquals(List.of(stageUrl("west1", EU)), mappedUrls("zulu.example"));
     }
 
     private static String stageUrl(String apiId, String region) {
