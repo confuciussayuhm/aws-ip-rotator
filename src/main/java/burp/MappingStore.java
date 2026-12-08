@@ -1,0 +1,252 @@
+package burp;
+
+import burp.api.montoya.persistence.PersistedObject;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/**
+ * The Domain Mappings: one per host, whatever case the host is written in. A mapping is named by its host in lower
+ * case. Every path that adds, edits, removes or looks up a mapping goes through here.
+ *
+ * Edited on Swing's event thread while Burp's request threads look mappings up, so the store is concurrent.
+ */
+final class MappingStore {
+    /** What {@link DomainConfig#addGateway} asks for. Only the store makes one, after its refusals. */
+    static final class Admission {
+        private Admission() {}
+    }
+
+    private static final Admission ADMITTED = new Admission();
+    private final ConcurrentSkipListMap<String, DomainConfig> mappings = new ConcurrentSkipListMap<>();
+    private final Function<String, DomainConfig> newMapping;
+
+    MappingStore() {
+        this(DomainConfig::new);
+    }
+
+    /** newMapping makes the mapping for a name the store holds none for; tests use it to stand in a mapping. */
+    MappingStore(Function<String, DomainConfig> newMapping) {
+        this.newMapping = newMapping;
+    }
+
+    /** The name a host's mapping is kept under. */
+    static String name(String host) {
+        return host.toLowerCase(Locale.ROOT);
+    }
+
+    /** The host's mapping, or null when there is none. */
+    DomainConfig find(String host) {
+        return host == null ? null : mappings.get(name(host));
+    }
+
+    /** The host's mapping, made (enabled, with no gateway) when there is none. */
+    DomainConfig ensure(String host) {
+        return mappings.computeIfAbsent(name(host), newMapping);
+    }
+
+    /**
+     * {@link #addGateway(String, GatewayConfig, Target)} for a gateway whose target the caller does not know: the Add
+     * Gateway dialog, where the operator types the gateway URL, and a project being loaded, which saves no target.
+     */
+    boolean addGateway(String host, GatewayConfig gateway) {
+        return addGateway(host, gateway, null);
+    }
+
+    /**
+     * The one way a gateway enters a mapping, from every path: the Add Gateway dialog, Use Selected, mass setup, MCP
+     * creation and a project being loaded. Makes the host's mapping when there is none. False when the mapping
+     * already holds the gateway's URL.
+     *
+     * A gateway URL the rotator cannot send a rotated request to is refused: one that is not a URL, whose scheme is not
+     * http or https, or that names no host. Such a gateway would fail every request that picked it.
+     *
+     * target is the backend the gateway proxies to, when the caller knows it (null when it does not). A gateway made
+     * for a path of its host is refused: a mapping sends every path of its host through each of its gateways, and such
+     * a gateway would put its path in front of every one.
+     *
+     * @throws IllegalArgumentException saying why the gateway is refused; the mappings are left as they were
+     */
+    boolean addGateway(String host, GatewayConfig gateway, Target target) {
+        refuseUnusableUrl(gateway.getGatewayUrl());
+        if (target != null && target.hasPath()) {
+            String origin = target.withoutPath().url();
+            throw new IllegalArgumentException(gateway.label() + " was made for " + target.pathAndWhy() + ". Update Gateway to "
+                    + origin + " and add it again.");
+        }
+        return ensure(host).addGateway(gateway, ADMITTED);
+    }
+
+    /** Throws IllegalArgumentException naming why the rotator could not send a request to gatewayUrl. */
+    private static void refuseUnusableUrl(String gatewayUrl) {
+        URI url;
+        try {
+            url = new URI(gatewayUrl);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("The gateway URL " + gatewayUrl + " is not a URL: " + e.getReason()
+                    + (e.getIndex() >= 0 ? " at index " + e.getIndex() : "") + ".");
+        }
+        String scheme = url.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+            throw new IllegalArgumentException("The gateway URL " + gatewayUrl + (scheme == null ? " has no scheme" : " has the scheme " + scheme)
+                    + ". The rotator sends rotated requests over http or https only, so a gateway URL must start with http:// or https://.");
+        }
+        if (url.getHost() == null) {
+            throw new IllegalArgumentException("The gateway URL " + gatewayUrl + " names no host for the rotator to send rotated requests to.");
+        }
+    }
+
+    /**
+     * Gives the host's gateway with this URL a new weight, where it is in the mapping. A gateway already in a mapping is
+     * never checked again here, so a weight edit never takes one out. False when the host's mapping holds no such
+     * gateway, or there is none.
+     */
+    boolean setWeight(String host, String gatewayUrl, int weight) {
+        DomainConfig mapping = find(host);
+        return mapping != null && mapping.setWeight(gatewayUrl, weight);
+    }
+
+    /** Removes the host's mapping and returns it, or null when there was none. */
+    DomainConfig remove(String host) {
+        return mappings.remove(name(host));
+    }
+
+    void clear() {
+        mappings.clear();
+    }
+
+    /** Every mapping, ordered by name. */
+    Collection<DomainConfig> all() {
+        return Collections.unmodifiableCollection(mappings.values());
+    }
+
+    /**
+     * Replaces the mappings with those the project holds. Mappings saved under hosts that differ only in case, as
+     * earlier versions could save them, load as one mapping under the lowercase host: it holds the gateways of each,
+     * once, it is enabled if any of them was, and it keeps the rotation strategy of the one saved first. Each such
+     * merge is logged. A saved gateway the store refuses (see {@link #addGateway(String, GatewayConfig, Target)}) is
+     * skipped and logged, and the rest of its mapping loads.
+     */
+    void load(PersistedObject project, Consumer<String> log) {
+        clear();
+        Map<String, List<String>> savedAs = new LinkedHashMap<>();
+        for (PersistedObject saved : children(project, "domain_")) {
+            String host = saved.getString("domain");
+            if (host == null) continue;
+            List<String> spellings = savedAs.computeIfAbsent(name(host), n -> new ArrayList<>());
+            boolean first = spellings.isEmpty();
+            spellings.add(host);
+            DomainConfig mapping = ensure(host);
+            boolean enabled = savedEnabled(saved);
+            mapping.setEnabled(first ? enabled : mapping.isEnabled() || enabled);
+            String strategy = saved.getString("strategy");
+            if (first && strategy != null) {
+                try {
+                    mapping.setStrategy(DomainConfig.RotationStrategy.valueOf(strategy));
+                } catch (IllegalArgumentException e) {
+                    // An unknown strategy leaves the default.
+                }
+            }
+            for (PersistedObject gateway : children(saved, "gateway_")) {
+                String url = gateway.getString("url");
+                String region = gateway.getString("region");
+                Integer weight = gateway.getInteger("weight");
+                if (url == null || region == null) continue;
+                try {
+                    addGateway(host, new GatewayConfig(url, region, weight != null ? weight : 100));
+                } catch (IllegalArgumentException e) {
+                    log.accept("Skipped a gateway of the domain mapping " + mapping.getDomain() + ": " + e.getMessage());
+                }
+            }
+        }
+        savedAs.forEach((name, spellings) -> {
+            if (spellings.size() > 1) {
+                log.accept("Merged the domain mappings " + String.join(", ", spellings) + " into " + name
+                        + ": a host has one mapping whatever its case");
+            }
+        });
+    }
+
+    /**
+     * Writes the mappings to the project as its domain_ records, in name order, replacing the ones it held. The
+     * project's other records are left as they are. newRecord makes an empty record (PersistedObject::persistedObject
+     * in Burp).
+     */
+    void save(PersistedObject project, Supplier<PersistedObject> newRecord) {
+        for (String key : project.childObjectKeys()) {
+            if (key.startsWith("domain_")) project.deleteChildObject(key);
+        }
+        int index = 0;
+        for (DomainConfig mapping : mappings.values()) {
+            PersistedObject saved = newRecord.get();
+            saved.setString("domain", mapping.getDomain());
+            saved.setString("strategy", mapping.getStrategy().name());
+            saved.setBoolean("enabled", mapping.isEnabled());
+            List<GatewayConfig> gateways = mapping.getGateways();
+            for (int i = 0; i < gateways.size(); i++) {
+                PersistedObject gateway = newRecord.get();
+                gateway.setString("url", gateways.get(i).getGatewayUrl());
+                gateway.setString("region", gateways.get(i).getRegion());
+                gateway.setInteger("weight", gateways.get(i).getWeight());
+                saved.setChildObject("gateway_" + i, gateway);
+            }
+            project.setChildObject("domain_" + index++, saved);
+        }
+    }
+
+    /** Whether a mapping's domain_ record says it is enabled. A record that says nothing is enabled. */
+    static boolean savedEnabled(PersistedObject saved) {
+        return !Boolean.FALSE.equals(saved.getBoolean("enabled"));
+    }
+
+    /**
+     * Sets the enabled flag on every domain_ record of the mapping's host, in whatever case each was saved: a project
+     * saved by an earlier version can hold several, and the next load merges them (see {@link #load}).
+     *
+     * @throws IllegalStateException when the project holds no record of the mapping; nothing is written
+     */
+    static void saveEnabled(PersistedObject project, DomainConfig mapping, boolean enabled) {
+        String name = name(mapping.getDomain());
+        boolean written = false;
+        for (String key : project.childObjectKeys()) {
+            if (!key.startsWith("domain_")) continue;
+            var saved = project.getChildObject(key);
+            String host = saved.getString("domain");
+            if (host != null && name.equals(name(host))) {
+                saved.setBoolean("enabled", enabled);
+                project.setChildObject(key, saved);
+                written = true;
+            }
+        }
+        if (!written) throw new IllegalStateException("No project record exists for this mapping. The change was not applied.");
+    }
+
+    /** The child objects whose keys start with prefix, in the order of the index that follows it. */
+    private static List<PersistedObject> children(PersistedObject parent, String prefix) {
+        return parent.childObjectKeys().stream()
+                .filter(key -> key.startsWith(prefix))
+                .sorted(Comparator.<String>comparingLong(key -> index(key.substring(prefix.length())))
+                        .thenComparing(Comparator.naturalOrder()))
+                .map(parent::getChildObject)
+                .toList();
+    }
+
+    private static long index(String suffix) {
+        try {
+            return Long.parseLong(suffix);
+        } catch (NumberFormatException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+}

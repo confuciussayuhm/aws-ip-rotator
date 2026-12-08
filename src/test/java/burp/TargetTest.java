@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class TargetTest {
     @Test void gatewayForAHostWithAnUnderscoreIsNamedAsTheUiNamesIt() {
         assertEquals("aws_ip_rotator_my_host_example_com", Target.parse("https://my_host.example.com/base").gatewayName());
-        assertEquals("aws_ip_rotator_my_host_example_com", AwsIpRotatorManager.gatewayName("https://My_Host.example.com:8443/base/"));
+        assertEquals("aws_ip_rotator_my_host_example_com", Target.parse("https://My_Host.example.com:8443/base/").gatewayName());
     }
 
     @Test void hostWithAnUnderscoreKeepsItsPortAndPath() {
@@ -23,6 +23,22 @@ class TargetTest {
         assertEquals(new Target("https", "target.example", 443, "/x/"), Target.parse("HTTPS://Target.Example:443/x/"));
         assertEquals(new Target("https", "[::1]", 8443, "/x"), Target.parse("https://[::1]:8443/x"));
         assertEquals(new Target("http", "10.0.0.1", 80, "/a%20b/"), Target.parse("http://10.0.0.1/a%20b/"));
+    }
+
+    @Test void aTargetWithoutItsPathIsItsSchemeHostAndAnyPortThatIsNotTheDefault() {
+        assertEquals("https://target.example", Target.parse("HTTPS://Target.Example:443/base/").withoutPath().url());
+        assertEquals("http://a.b.example:8080", Target.parse("http://a.b.example:8080/x/y").withoutPath().url());
+        assertEquals("https://[::1]:8443", Target.parse("https://[::1]:8443/x").withoutPath().url());
+        assertEquals("http://my_host.example.com", Target.parse("http://my_host.example.com").withoutPath().url());
+        assertEquals(Target.parse("https://target.example"), Target.parse("https://target.example/base").withoutPath());
+    }
+
+    @Test void onlyATargetWithMoreThanASlashAfterItsHostHasAPath() {
+        assertTrue(Target.parse("https://target.example/base").hasPath());
+        assertTrue(Target.parseBackend("https://target.example/a/").hasPath());
+        assertFalse(Target.parse("https://target.example").hasPath());
+        assertFalse(Target.parse("https://target.example/").hasPath());
+        assertFalse(Target.parseBackend("https://target.example/").hasPath());
     }
 
     @Test void everyTargetThatIsRefusedGetsTheMessageMcpCreationGives() {

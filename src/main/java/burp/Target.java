@@ -40,8 +40,7 @@ record Target(String scheme, String host, int port, String rawPath) {
         // With no user info, the authority starts with the host, underscores included.
         String host = authority.substring(0, readableAuthority.getHost().length());
         String protocol = scheme.toLowerCase(Locale.ROOT);
-        int defaultPort = protocol.equals("https") ? 443 : 80;
-        int port = readableAuthority.getPort() == -1 ? defaultPort : readableAuthority.getPort();
+        int port = readableAuthority.getPort() == -1 ? defaultPort(protocol) : readableAuthority.getPort();
         return new Target(protocol, host.toLowerCase(Locale.ROOT), port, uri.getRawPath());
     }
 
@@ -53,6 +52,42 @@ record Target(String scheme, String host, int port, String rawPath) {
      */
     static Target parseBackend(String text) {
         return parse(text != null && text.endsWith("/") ? text.substring(0, text.length() - 1) : text);
+    }
+
+    /**
+     * Whether the target names a path on its host, more than the slash after it. A mapping is for a whole host, so the
+     * rotator makes gateways for none of them and maps no gateway made for one.
+     */
+    boolean hasPath() {
+        return !rawPath.isEmpty() && !rawPath.equals("/");
+    }
+
+    /** The same scheme, host and port with no path: the target the rotator makes a gateway for. */
+    Target withoutPath() {
+        return new Target(scheme, host, port, "");
+    }
+
+    /**
+     * For a target that names a path: the path, its host, and why the rotator uses a gateway only for the whole host.
+     * Every message about a path the rotator does not use says it with this. Null when the target names no path.
+     */
+    String pathAndWhy() {
+        return hasPath() ? "the path " + rawPath + " of " + withoutPath().url() + ": a domain mapping sends every path of its "
+                + "host through each of its gateways, so a gateway serves a whole host" : null;
+    }
+
+    /** The target as a URL: {@link #origin}, then the path. */
+    String url() {
+        return origin(scheme, host, port) + rawPath;
+    }
+
+    /** scheme://host, then :port when it is not the default port of scheme, http or https in lower case. */
+    static String origin(String scheme, String host, int port) {
+        return scheme + "://" + host + (port == defaultPort(scheme) ? "" : ":" + port);
+    }
+
+    private static int defaultPort(String scheme) {
+        return scheme.equals("https") ? 443 : 80;
     }
 
     /** The REST API name this extension gives a gateway for this target: aws_ip_rotator_ and the host with dots as underscores. */

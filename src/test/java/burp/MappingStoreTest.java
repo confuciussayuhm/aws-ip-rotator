@@ -1,0 +1,227 @@
+package burp;
+
+import burp.api.montoya.persistence.PersistedObject;
+import org.junit.jupiter.api.Test;
+import java.util.ArrayList;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
+
+class MappingStoreTest {
+    private static final String EAST = "https://abc123defg.execute-api.us-east-1.amazonaws.com/v1";
+    private static final String WEST = "https://xyz789hijk.execute-api.eu-west-1.amazonaws.com/v1";
+    private static final String THIRD = "https://lmn456opqr.execute-api.ap-south-1.amazonaws.com/v1";
+
+    private final MappingStore mappings = new MappingStore();
+
+    @Test void aGatewayAddedUnderAHostInAnotherCaseJoinsTheHostsMapping() {
+        mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
+        mappings.addGateway("API.Example.com", new GatewayConfig(WEST, "eu-west-1"));
+
+        assertEquals(1, mappings.all().size());
+        DomainConfig mapping = mappings.find("Api.EXAMPLE.com");
+        assertEquals("api.example.com", mapping.getDomain());
+        assertEquals(2, mapping.getGatewayCount());
+    }
+
+    @Test void aGatewayMadeForAPathOfItsHostIsRefusedWithAMessageNamingThePath() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("target.example",
+                new GatewayConfig(EAST, "us-east-1"), Target.parseBackend("https://target.example/base/")));
+
+        assertEquals("abc123defg (us-east-1) was made for the path /base of https://target.example: a domain mapping "
+                + "sends every path of its host through each of its gateways, so a gateway serves a whole host. Update Gateway "
+                + "to https://target.example and add it again.", e.getMessage());
+        assertNull(mappings.find("target.example"), "A refused gateway makes no mapping");
+    }
+
+    @Test void aRefusedGatewayLeavesTheMappingAsItWas() {
+        mappings.addGateway("target.example", new GatewayConfig(WEST, "eu-west-1"));
+
+        assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("target.example",
+                new GatewayConfig(EAST, "us-east-1"), Target.parse("http://target.example:8080/a/b")));
+
+        assertEquals(List.of(WEST), mappings.find("target.example").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
+    }
+
+    @Test void aGatewayUrlWithAnotherSchemeThanHttpOrHttpsIsRefusedWithAMessageNamingTheScheme() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("api.example.com",
+                new GatewayConfig("ftp://gateway.example/v1", "unknown")));
+
+        assertEquals("The gateway URL ftp://gateway.example/v1 has the scheme ftp. The rotator sends rotated requests over "
+                + "http or https only, so a gateway URL must start with http:// or https://.", e.getMessage());
+        assertNull(mappings.find("api.example.com"), "A refused gateway makes no mapping");
+    }
+
+    @Test void aGatewayUrlNamingNoHostIsRefused() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("api.example.com",
+                new GatewayConfig("https:///v1", "unknown")));
+
+        assertEquals("The gateway URL https:///v1 names no host for the rotator to send rotated requests to.", e.getMessage());
+        assertNull(mappings.find("api.example.com"));
+    }
+
+    @Test void aGatewayUrlWithoutASchemeIsRefused() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("api.example.com",
+                new GatewayConfig("abc123defg.execute-api.us-east-1.amazonaws.com/v1", "us-east-1")));
+
+        assertEquals("The gateway URL abc123defg.execute-api.us-east-1.amazonaws.com/v1 has no scheme. The rotator sends "
+                + "rotated requests over http or https only, so a gateway URL must start with http:// or https://.", e.getMessage());
+    }
+
+    @Test void aGatewayUrlThatIsNoUrlIsRefused() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("api.example.com",
+                new GatewayConfig("https://gate way.example/v1", "unknown")));
+
+        assertEquals("The gateway URL https://gate way.example/v1 is not a URL: Illegal character in authority at index 12.",
+                e.getMessage());
+        assertNull(mappings.find("api.example.com"));
+    }
+
+    @Test void httpAndHttpsGatewayUrlsWithOrWithoutAStagePathJoinTheMapping() {
+        var urls = List.of(EAST, EAST + "/", "https://gateway.example", "http://gateway.example:8080/stage/v1",
+                "http://10.0.0.5", "HTTPS://Gateway.Example/v1");
+        for (String url : urls) assertTrue(mappings.addGateway("api.example.com", new GatewayConfig(url, "unknown")), url);
+
+        assertEquals(urls, urls(mappings.find("api.example.com")));
+        assertTrue(mappings.setWeight("api.example.com", "http://gateway.example:8080/stage/v1", 25),
+                "A weight edit is never refused");
+    }
+
+    @Test void aGatewayMadeForItsHostJoinsTheMapping() {
+        assertTrue(mappings.addGateway("Target.example", new GatewayConfig(EAST, "us-east-1"), Target.parse("https://target.example/")));
+        assertFalse(mappings.addGateway("target.example", new GatewayConfig(EAST, "us-east-1"), Target.parse("https://target.example")));
+
+        assertEquals(1, mappings.find("target.example").getGatewayCount());
+    }
+
+    @Test void aHostInAnotherCaseFindsAndRemovesItsMappingAndNoOther() {
+        mappings.ensure("api.example.com");
+        mappings.ensure("other.example");
+
+        assertNull(mappings.find("www.example.com"));
+        assertEquals("api.example.com", mappings.remove("API.EXAMPLE.COM").getDomain());
+        assertNull(mappings.find("api.example.com"));
+        assertEquals(List.of("other.example"), names());
+    }
+
+    @Test void aWeightEditChangesOnlyThatGatewaysWeightAndKeepsItWhereItIs() {
+        mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
+        mappings.addGateway("api.example.com", new GatewayConfig(WEST, "eu-west-1", 30));
+        mappings.addGateway("api.example.com", new GatewayConfig(THIRD, "ap-south-1"));
+
+        assertTrue(mappings.setWeight("API.example.com", EAST, 40));
+
+        var gateways = mappings.find("api.example.com").getGateways();
+        assertEquals(List.of(EAST, WEST, THIRD), gateways.stream().map(GatewayConfig::getGatewayUrl).toList());
+        assertEquals(List.of(40, 30, 100), gateways.stream().map(GatewayConfig::getWeight).toList());
+        assertEquals(List.of("us-east-1", "eu-west-1", "ap-south-1"), gateways.stream().map(GatewayConfig::getRegion).toList());
+    }
+
+    @Test void aWeightEditForAGatewayNoMappingHoldsChangesNothing() {
+        mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
+
+        assertFalse(mappings.setWeight("api.example.com", WEST, 40));
+        assertFalse(mappings.setWeight("other.example.com", EAST, 40));
+
+        assertNull(mappings.find("other.example.com"));
+        assertEquals(100, mappings.find("api.example.com").getGateways().get(0).getWeight());
+    }
+
+    @Test void aProjectHoldingAHostInSeveralCasesLoadsOneMappingUnderTheLowercaseHost() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("API.example.com", false, EAST));
+        project.setChildObject("domain_1", saved("Api.Example.com", true, EAST, WEST));
+        project.setChildObject("domain_2", saved("api.example.com", false, WEST, THIRD));
+        project.setChildObject("domain_3", saved("Paused.example", false, EAST));
+        project.setChildObject("domain_4", saved("paused.example", false, WEST));
+        project.setChildObject("domain_5", saved("other.example", true, EAST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "other.example", "paused.example"), names());
+        DomainConfig merged = mappings.find("api.example.com");
+        assertEquals(List.of(EAST, WEST, THIRD), urls(merged));
+        assertTrue(merged.isEnabled());
+        assertFalse(mappings.find("paused.example").isEnabled());
+        assertEquals(List.of(
+                "Merged the domain mappings API.example.com, Api.Example.com, api.example.com into api.example.com: a host has one mapping whatever its case",
+                "Merged the domain mappings Paused.example, paused.example into paused.example: a host has one mapping whatever its case"), log);
+    }
+
+    @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {
+        var project = ProjectData.object();
+        var settings = ProjectData.object();
+        project.setChildObject("settings", settings);
+        project.setChildObject("domain_0", saved("API.example.com", false, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", false, WEST));
+        mappings.load(project, message -> {});
+        mappings.find("api.example.com").setStrategy(DomainConfig.RotationStrategy.WEIGHTED);
+        mappings.addGateway("api.example.com", new GatewayConfig(THIRD, "ap-south-1", 40));
+
+        mappings.save(project, ProjectData::object);
+
+        assertEquals(java.util.Set.of("settings", "domain_0"), project.childObjectKeys());
+        assertSame(settings, project.getChildObject("settings"));
+        var reloaded = new MappingStore();
+        var log = new ArrayList<String>();
+        reloaded.load(project, log::add);
+        assertEquals(List.of(), log);
+        DomainConfig mapping = reloaded.find("api.example.com");
+        assertEquals(List.of(EAST, WEST, THIRD), urls(mapping));
+        assertEquals(40, mapping.getGateways().get(2).getWeight());
+        assertEquals(DomainConfig.RotationStrategy.WEIGHTED, mapping.getStrategy());
+        assertFalse(mapping.isEnabled());
+    }
+
+    @Test void aProjectGatewayWithAnotherSchemeIsSkippedWithOneLogLineAndTheRestOfItsMappingLoads() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("api.example.com", true, EAST, "file:///etc/hosts", WEST));
+        project.setChildObject("domain_1", saved("other.example", false, "ftp://gateway.example/v1"));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "other.example"), names());
+        assertEquals(List.of(EAST, WEST), urls(mappings.find("api.example.com")));
+        assertTrue(mappings.find("api.example.com").isEnabled());
+        assertEquals(List.of(), urls(mappings.find("other.example")));
+        assertEquals(List.of(
+                "Skipped a gateway of the domain mapping api.example.com: The gateway URL file:///etc/hosts has the scheme file. "
+                        + "The rotator sends rotated requests over http or https only, so a gateway URL must start with http:// or https://.",
+                "Skipped a gateway of the domain mapping other.example: The gateway URL ftp://gateway.example/v1 has the scheme ftp. "
+                        + "The rotator sends rotated requests over http or https only, so a gateway URL must start with http:// or https://."),
+                log);
+    }
+
+    @Test void pausingAMappingLoadedFromRecordsInOtherCasesKeepsItPausedOnTheNextLoad() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("API.example.com", true, EAST));
+        project.setChildObject("domain_1", saved("Api.Example.com", true, WEST));
+        mappings.load(project, message -> {});
+
+        MappingStore.saveEnabled(project, mappings.find("api.example.com"), false);
+
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertFalse(reloaded.find("api.example.com").isEnabled());
+    }
+
+    private List<String> names() { return mappings.all().stream().map(DomainConfig::getDomain).toList(); }
+    private static List<String> urls(DomainConfig mapping) { return mapping.getGateways().stream().map(GatewayConfig::getGatewayUrl).toList(); }
+
+    /** A mapping as a project saved it, its gateways all in us-east-1 with the default weight. */
+    private static PersistedObject saved(String host, boolean enabled, String... gatewayUrls) {
+        var mapping = ProjectData.object();
+        mapping.setString("domain", host);
+        mapping.setString("strategy", DomainConfig.RotationStrategy.ROUND_ROBIN.name());
+        mapping.setBoolean("enabled", enabled);
+        for (int i = 0; i < gatewayUrls.length; i++) {
+            var gateway = ProjectData.object();
+            gateway.setString("url", gatewayUrls[i]);
+            gateway.setString("region", "us-east-1");
+            gateway.setInteger("weight", 100);
+            mapping.setChildObject("gateway_" + i, gateway);
+        }
+        return mapping;
+    }
+}

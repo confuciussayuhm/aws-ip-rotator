@@ -8,7 +8,6 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -248,9 +247,9 @@ class GatewayProbeTest {
 
     @Test void bridgeNeedsMappingAccessForADomainAndAdministrationForUrls() {
         var bridge = new GatewayAdministration();
-        var domain = new DomainConfig("target.example");
-        domain.addGateway(new GatewayConfig(EAST, "us-east-1"));
-        Map<String, DomainConfig> domains = new LinkedHashMap<>(Map.of(domain.getDomain(), domain));
+        var domains = new MappingStore();
+        domains.addGateway("target.example", new GatewayConfig(EAST, "us-east-1"));
+        var domain = domains.find("target.example");
         replies.put(EAST, new GatewayProbe.Reply(200, null, null, 0, ""));
 
         var unavailable = assertThrows(IllegalStateException.class, () -> bridge.testGateways("target.example", new String[0], "GET", "/", new String[0], 5));
@@ -272,8 +271,10 @@ class GatewayProbeTest {
         bridge.setMappingAccess(new MappingAccess(domains, () -> false, table));
         String byDomain = bridge.testGateways("target.example", new String[0], "GET", "/", new String[0], 5);
         assertEquals("RESPONDED", result(byDomain, 0).get("status").getAsString());
+        String byDomainInAnotherCase = bridge.testGateways("TARGET.example", new String[0], "GET", "/", new String[0], 5);
+        assertEquals("RESPONDED", result(byDomainInAnotherCase, 0).get("status").getAsString());
         assertEquals("Domain mapping not found. Refresh the mapping list.",
-                assertThrows(IllegalStateException.class, () -> bridge.testGateways("TARGET.example", new String[0], "GET", "/", new String[0], 5)).getMessage());
+                assertThrows(IllegalStateException.class, () -> bridge.testGateways("other.example", new String[0], "GET", "/", new String[0], 5)).getMessage());
 
         assertEquals(GatewayProbe.HEADERS, assertThrows(IllegalArgumentException.class,
                 () -> bridge.testGateways("target.example", new String[0], "GET", "/", new String[]{"Host: x"}, 5)).getMessage());

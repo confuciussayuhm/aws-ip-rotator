@@ -32,11 +32,12 @@ public class AwsIpRotatorManager {
     private Region region;
     private String lastError;
 
-    public GatewayInventory inventory() {
+    /** An inventory of this connection's account, which tells targetReads each gateway target it reads. */
+    public GatewayInventory inventory(GatewayInventory.TargetReads targetReads) {
         ApiGatewayClient initialized = client;
         if (initialized == null) throw new IllegalStateException("AWS client not initialized");
         var config = initialized.serviceClientConfiguration();
-        return new GatewayInventory(config.region(), config.credentialsProvider());
+        return new GatewayInventory(config.region(), config.credentialsProvider(), targetReads);
     }
 
     RegionalGatewayCleanup cleanupBackend() {
@@ -104,26 +105,14 @@ public class AwsIpRotatorManager {
         }
     }
 
-    /**
-     * The REST API name this extension gives a gateway for targetUrl ({@link Target#gatewayName}); aws_ip_rotator_target
-     * when it is no target. Mass gateway setup builds targetUrl from the hosts of Burp requests without parsing it, so
-     * creation needs the fallback.
-     */
-    static String gatewayName(String targetUrl) {
-        try {
-            return Target.parse(targetUrl).gatewayName();
-        } catch (IllegalArgumentException e) {
-            return "aws_ip_rotator_target";
-        }
-    }
-
-    private String getSwaggerTemplate(String targetUrl) {
+    private String getSwaggerTemplate(Target target) {
+        String targetUrl = target.url();
         // Remove trailing slash
         if (targetUrl.endsWith("/")) {
             targetUrl = targetUrl.substring(0, targetUrl.length() - 1);
         }
 
-        String title = gatewayName(targetUrl);
+        String title = target.gatewayName();
         String versionDate = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
 
         return String.format("""
@@ -223,27 +212,12 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Create a new AWS IP Rotator gateway in the current region
-     */
-    public AwsIpRotatorGateway createGateway(String targetUrl) {
-        return createGatewayInRegion(targetUrl, region.id());
-    }
-
-    /**
-     * Create a new AWS IP Rotator gateway in a specific region with default stage name
+     * Create a new AWS IP Rotator gateway for target in a specific region with custom stage name
      * This creates a temporary client for the specified region to create the gateway
      */
-    public AwsIpRotatorGateway createGatewayInRegion(String targetUrl, String regionName) {
-        return createGatewayInRegion(targetUrl, regionName, "v1");
-    }
-
-    /**
-     * Create a new AWS IP Rotator gateway in a specific region with custom stage name
-     * This creates a temporary client for the specified region to create the gateway
-     */
-    public AwsIpRotatorGateway createGatewayInRegion(String targetUrl, String regionName, String stageName) {
+    public AwsIpRotatorGateway createGatewayInRegion(Target target, String regionName, String stageName) {
         try {
-            return createGatewayInRegionOrThrow(targetUrl, regionName, stageName);
+            return createGatewayInRegionOrThrow(target, regionName, stageName);
         } catch (Exception e) {
             lastError = "Failed to create gateway in region " + regionName + ": " + e.getMessage();
             return null;
@@ -257,10 +231,10 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Same as {@link #createGatewayInRegion(String, String, String)} but reports the failure to the caller
+     * Same as {@link #createGatewayInRegion(Target, String, String)} but reports the failure to the caller
      * instead of the shared {@code lastError} field, so parallel callers each see their own cause.
      */
-    public AwsIpRotatorGateway createGatewayInRegionOrThrow(String targetUrl, String regionName, String stageName) throws Exception {
+    public AwsIpRotatorGateway createGatewayInRegionOrThrow(Target target, String regionName, String stageName) throws Exception {
         if (client == null) throw new IllegalStateException("Client not initialized");
         Region targetRegion = Region.of(regionName);
         // Uses the same credentials provider as the main client
@@ -269,7 +243,7 @@ public class AwsIpRotatorManager {
                 .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
                 .build()) {
 
-            String template = getSwaggerTemplate(targetUrl);
+            String template = getSwaggerTemplate(target);
 
             Map<String, String> parameters = new HashMap<>();
             parameters.put("endpointConfigurationTypes", "REGIONAL");
@@ -304,7 +278,7 @@ public class AwsIpRotatorManager {
                     apiId,
                     response.name(),
                     response.createdDate(),
-                    targetUrl,
+                    target.url(),
                     proxyUrl,
                     targetRegion.id()
             );
@@ -481,27 +455,6 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Delete a AWS IP Rotator gateway in the current region
-     */
-    public boolean deleteGateway(String apiId) {
-        return deleteGatewayInRegion(apiId, region.id());
-    }
-
-    /**
-     * Delete a AWS IP Rotator gateway in a specific region. Convenience boolean wrapper around
-     * {@link #deleteGatewayInRegionOrThrow(String, String)} for single, non-concurrent deletes.
-     */
-    public boolean deleteGatewayInRegion(String apiId, String regionName) {
-        try {
-            deleteGatewayInRegionOrThrow(apiId, regionName);
-            return true;
-        } catch (Exception e) {
-            lastError = "Failed to delete gateway in region " + regionName + ": " + e.getMessage();
-            return false;
-        }
-    }
-
-    /**
      * Delete a gateway in a specific region, retrying with exponential backoff + jitter when AWS
      * throttles the API Gateway control plane ({@link TooManyRequestsException}). Throws the real
      * exception on non-throttling errors, or once retries are exhausted — so callers can report the
@@ -657,6 +610,23 @@ public class AwsIpRotatorManager {
             // Silently skip
         }
         return null;
+    }
+
+    /**
+     * Connects to AWS with a login.
+     *
+     * @throws IllegalStateException saying why it could not connect
+     */
+    static AwsIpRotatorManager connect(AwsLogin login) {
+        AwsIpRotatorManager manager = new AwsIpRotatorManager();
+        boolean connected = switch (login.method()) {
+            case DEFAULT_CREDENTIALS -> manager.initializeWithDefaultCredentials(login.region());
+            case PROFILE -> manager.initializeWithProfile(login.profile(), login.region());
+            case ACCESS_KEY -> manager.initializeWithCredentials(login.accessKey(), login.secretKey(), login.region());
+        };
+        if (connected) return manager;
+        manager.close();
+        throw new IllegalStateException(manager.getLastError());
     }
 
     /**

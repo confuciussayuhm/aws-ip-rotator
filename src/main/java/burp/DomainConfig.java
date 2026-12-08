@@ -3,7 +3,7 @@ package burp;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.Map;
+import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -31,14 +31,6 @@ public class DomainConfig {
         public String toString() {
             return name().replace('_', ' ');
         }
-    }
-
-    /** The mapping of host, whatever the case of its key or of host, or null when there is none. */
-    static Map.Entry<String, DomainConfig> find(Map<String, DomainConfig> mappings, String host) {
-        for (Map.Entry<String, DomainConfig> entry : mappings.entrySet()) {
-            if (entry.getKey().equalsIgnoreCase(host)) return entry;
-        }
-        return null;
     }
 
     private final String domain;
@@ -71,8 +63,27 @@ public class DomainConfig {
         return new ArrayList<>(gateways);
     }
 
-    public void addGateway(GatewayConfig gateway) {
-        gateways.addIfAbsent(gateway);
+    /**
+     * False when the mapping already holds the gateway's URL. Only the store holds an admission, so a gateway enters a
+     * mapping only through {@link MappingStore#addGateway(String, GatewayConfig, Target)} and its refusals.
+     */
+    boolean addGateway(GatewayConfig gateway, MappingStore.Admission admission) {
+        Objects.requireNonNull(admission, "admission");
+        return gateways.addIfAbsent(gateway);
+    }
+
+    /**
+     * Gives the gateway with this URL a new weight, in the same place in the list. False when the mapping holds no
+     * gateway with the URL. Outside tests, through MappingStore.
+     */
+    boolean setWeight(String gatewayUrl, int weight) {
+        boolean[] found = {false};
+        gateways.replaceAll(g -> {
+            if (!g.getGatewayUrl().equals(gatewayUrl)) return g;
+            found[0] = true;
+            return new GatewayConfig(g.getGatewayUrl(), g.getRegion(), weight);
+        });
+        return found[0];
     }
 
     public void removeGateway(GatewayConfig gateway) {
@@ -85,6 +96,18 @@ public class DomainConfig {
 
     public int getGatewayCount() {
         return gateways.size();
+    }
+
+    /** Whether the mapping holds a gateway of the REST API ({@link GatewayConfig#belongsTo}). */
+    boolean holdsGatewayOf(GatewayCleanup.Resource api) {
+        return gateways.stream().anyMatch(g -> g.belongsTo(api));
+    }
+
+    /** Removes every gateway of the REST API ({@link GatewayConfig#belongsTo}) and returns how many it removed. */
+    int removeGatewaysOf(GatewayCleanup.Resource api) {
+        int before = gateways.size();
+        gateways.removeIf(g -> g.belongsTo(api));
+        return before - gateways.size();
     }
 
     /** Whether the mapping holds a gateway from region, by each gateway's {@link GatewayConfig#knownRegion()}. */

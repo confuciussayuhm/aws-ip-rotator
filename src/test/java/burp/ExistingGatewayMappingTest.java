@@ -11,23 +11,23 @@ import software.amazon.awssdk.services.apigateway.model.*;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /** create_aws_gateways with addToDomainMapping, in an account that already holds gateways for the target. */
 class ExistingGatewayMappingTest {
-    private static final String TARGET = "https://target.example/base";
+    private static final String TARGET = "https://target.example";
     private static final String TARGET_NAME = "aws_ip_rotator_target_example";
     private static final String DOMAIN = "target.example";
     private static final String US = "us-east-1", EU = "eu-west-1";
 
     private final RotatorAccount account = new RotatorAccount();
     private final List<String> creates = Collections.synchronizedList(new ArrayList<>());
-    private final Map<String, DomainConfig> domains = new LinkedHashMap<>();
+    /** The target text each gateway was created for, in order. */
+    private final List<String> createdFor = Collections.synchronizedList(new ArrayList<>());
+    private final MappingStore domains = new MappingStore();
     private final List<String> errors = Collections.synchronizedList(new ArrayList<>());
     private boolean master = true;
     private final GatewayInventory inventory = account.inventory();
@@ -93,9 +93,7 @@ class ExistingGatewayMappingTest {
     }
 
     @Test void existingGatewayWithoutADeployedStageIsLeftOut() {
-        var held = new DomainConfig(DOMAIN);
-        held.addGateway(new GatewayConfig("https://held.execute-api.ap-south-1.amazonaws.com/v1", "ap-south-1"));
-        domains.put(DOMAIN, held);
+        held("https://held.execute-api.ap-south-1.amazonaws.com/v1", "ap-south-1");
         existing(US, "east1", "prod");
         existing(EU, "undeployed");
 
@@ -241,6 +239,73 @@ class ExistingGatewayMappingTest {
                 "https://neweuwest1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
     }
 
+    @Test void aTargetWithAPathGetsGatewaysForItsHostAndANoteNamingIt() {
+        var out = create("https://Target.example/base/", true, US);
+
+        assertEquals(List.of("https://target.example"), createdFor);
+        assertEquals("https://Target.example/base/", out.get("targetUrl").getAsString());
+        assertEquals(Set.of("targetUrl", "note", "stageName", "state", "completed", "total", "elapsedSeconds", "results", "mapping"),
+                out.keySet());
+        assertEquals("Dropped the path /base of https://target.example: a domain mapping sends every path of its host through "
+                + "each of its gateways, so a gateway serves a whole host. These gateways are for https://target.example.",
+                out.get("note").getAsString());
+        assertEquals(List.of("https://newuseast1.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @Test void aTargetWithAPathFindsItsHostsGatewayAsExisting() {
+        existing(US, "east1", "prod");
+
+        var out = create("https://target.example/base", true, US);
+
+        assertEquals("EXISTS", result(out, 0).get("status").getAsString());
+        assertTrue(creates.isEmpty());
+        assertEquals(List.of("https://east1.execute-api.us-east-1.amazonaws.com/prod"), mappedUrls());
+    }
+
+    // A gateway made for a path before #9 is another target's: the run makes one for the host beside it.
+    @Test void aGatewayMadeForAPathOfTheHostIsNeitherFoundNorMapped() {
+        existing("https://target.example/base", US, "pathgw", Instant.EPOCH, "v1");
+
+        var out = create(US);
+
+        assertEquals("CREATED", result(out, 0).get("status").getAsString());
+        assertEquals(List.of("https://newuseast1.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @Test void aTargetWithoutAPathGetsNoNote() {
+        assertFalse(create("https://target.example/", true, US).has("note"));
+        assertEquals(List.of("https://target.example"), createdFor);
+    }
+
+    @Test void gatewaysForAPathOfTheHostNeverJoinTheMapping() {
+        held("https://bgw.execute-api.eu-west-1.amazonaws.com/v1", EU);
+        var made = List.of(new GatewayCreation.DeployedGateway(US, "pathgw", "https://pathgw.execute-api.us-east-1.amazonaws.com/v1/"));
+
+        var refused = new ArrayList<String>();
+
+        var result = MappingAddition.add(domains, Target.parse(TARGET + "/base"), made, master, refused::add);
+
+        assertEquals(0, result.added());
+        assertEquals(1, refused.size());
+        assertTrue(refused.get(0).contains("/base"), refused.get(0));
+        assertEquals(List.of("https://bgw.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @Test void aGatewayTheStoreRefusesIsLeftOutAndReportedAndTheOthersJoinTheMapping() {
+        var made = List.of(
+                new GatewayCreation.DeployedGateway(US, "ftpgw", "ftp://ftpgw.execute-api.us-east-1.amazonaws.com/v1/"),
+                new GatewayCreation.DeployedGateway(EU, "west1", "https://west1.execute-api.eu-west-1.amazonaws.com/v1/"));
+        var refused = new ArrayList<String>();
+
+        var result = MappingAddition.add(domains, Target.parse(TARGET), made, master, refused::add);
+
+        assertEquals(1, result.added());
+        assertEquals(1, result.gatewayCount());
+        assertEquals(List.of("https://west1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+        assertEquals(1, refused.size());
+        assertTrue(refused.get(0).contains("has the scheme ftp"), refused.get(0));
+    }
+
     @Test void masterSwitchOffStaysOffAndTheNewMappingIsNotEffective() {
         existing(US, "east1", "prod");
         master = false;
@@ -273,34 +338,42 @@ class ExistingGatewayMappingTest {
         assertEquals("EXISTS", result(out, 0).get("status").getAsString());
         assertFalse(out.has("mapping"));
         assertTrue(account.stageReads.isEmpty());
-        assertTrue(domains.isEmpty());
+        assertTrue(domains.all().isEmpty());
     }
 
     private JsonObject create(String... regions) { return create(true, regions); }
 
-    private JsonObject create(boolean addToMapping, String... regions) {
+    private JsonObject create(boolean addToMapping, String... regions) { return create(TARGET, addToMapping, regions); }
+
+    private JsonObject create(String target, boolean addToMapping, String... regions) {
         var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
             creates.add(r);
+            createdFor.add(t.url());
             String id = "new" + r.replace("-", "");
-            existing(r, id, s);
+            existing(t.url(), r, id, Instant.EPOCH, s);
             return new GatewayCreation.DeployedGateway(r, id, "https://" + id + ".execute-api." + r + ".amazonaws.com/" + s + "/");
-        }, (t, gateways, active) -> MappingAddition.add(domains, t, gateways, master).toJson(), () -> true, errors::add);
-        return JsonParser.parseString(creation.create(TARGET, "v1", regions, addToMapping, () -> true)).getAsJsonObject();
+        }, (t, gateways, active) -> MappingAddition.add(domains, t, gateways, master, errors::add).toJson(), () -> true, errors::add);
+        return JsonParser.parseString(creation.create(target, "v1", regions, addToMapping, () -> true)).getAsJsonObject();
     }
 
     private void existing(String region, String id, String... stageNames) { existing(region, id, Instant.EPOCH, stageNames); }
 
     private void existing(String region, String id, Instant created, String... stageNames) {
-        account.add(region, RestApi.builder().id(id).name(TARGET_NAME).createdDate(created).build(), TARGET + "/{proxy}", stageNames);
+        existing(TARGET, region, id, created, stageNames);
+    }
+
+    /** A rotator gateway named for the target's host whose /{proxy+} integration proxies to backend. */
+    private void existing(String backend, String region, String id, Instant created, String... stageNames) {
+        account.add(region, RestApi.builder().id(id).name(TARGET_NAME).createdDate(created).build(), backend + "/{proxy}", stageNames);
     }
 
     // A gateway already in the target's mapping, as "Use gateway for mapping" puts it there.
     private void held(String url, String region) {
-        domains.computeIfAbsent(DOMAIN, DomainConfig::new).addGateway(new GatewayConfig(url, region));
+        domains.addGateway(DOMAIN, new GatewayConfig(url, region));
     }
 
     private List<String> mappedUrls() {
-        return domains.get(DOMAIN).getGateways().stream().map(GatewayConfig::getGatewayUrl).toList();
+        return domains.find(DOMAIN).getGateways().stream().map(GatewayConfig::getGatewayUrl).toList();
     }
 
     private static JsonObject result(JsonObject out, int i) { return out.getAsJsonArray("results").get(i).getAsJsonObject(); }

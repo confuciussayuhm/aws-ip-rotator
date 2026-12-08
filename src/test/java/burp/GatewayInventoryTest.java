@@ -26,6 +26,8 @@ class GatewayInventoryTest {
     private static final String REGION = "us-east-1";
     private static final String SECRET = "sensitive-fixture-not-for-output";
     private static final String BASE = "https://inventory.example:8443/Case%2Fpath";
+    /** BASE without its path: the backend of a gateway the rotator makes for BASE. */
+    private static final String HOST = "https://inventory.example:8443";
     // The name the rotator gives a gateway for BASE: aws_ip_rotator_ and the host with dots as underscores.
     private static final String NAME = "aws_ip_rotator_inventory_example";
     private final Rest rest = new Rest();
@@ -127,7 +129,7 @@ class GatewayInventoryTest {
         rest.integration = req -> {
             assertEquals("ANY", req.httpMethod());
             assertEquals("proxy-id", req.resourceId());
-            return integration(req.restApiId().equals("a") ? BASE + "/{proxy}" : "https://other.example/{proxy}");
+            return integration(req.restApiId().equals("a") ? HOST + "/{proxy}" : "https://other.example/{proxy}");
         };
         var result = list("REST", "", "HTTPS://Inventory.Example:8443/Case%2Fpath/");
         assertEquals("PARTIAL", str(result, "status"));
@@ -141,30 +143,42 @@ class GatewayInventoryTest {
         assertEquals("UNKNOWN", str(unknown, "targetMatch"));
         assertEquals("ACCESS_DENIED", str(unknown, "error"));
         assertFalse(result.toString().contains(SECRET));
-        assertFalse(result.toString().contains(BASE));
+        assertFalse(result.toString().contains(HOST));
     }
 
+    // The filter's path is dropped, as creation drops it: every path of the host finds the host's gateway.
     @ParameterizedTest @CsvSource({
             "http://inventory.example:8443/Case%2Fpath, false", "https://inventory.example/Case%2Fpath, false",
-            "https://inventory.example:443/Case%2Fpath, false", "https://inventory.example:8443/case%2Fpath, false",
-            "https://inventory.example:8443/Case/path, false", "https://inventory.example:8443/Case%2Fpath//, false",
-            "https://inventory.example.evil:8443/Case%2Fpath, false", "https://INVENTORY.example:8443/Case%2Fpath/, true"})
-    void targetMatchingDoesNotFoldSchemePortOrRawPath(String filter, boolean match) {
+            "https://inventory.example:443/Case%2Fpath, false", "https://inventory.example:8443/case%2Fpath, true",
+            "https://inventory.example:8443/Case/path, true", "https://inventory.example:8443/Case%2Fpath//, true",
+            "https://inventory.example.evil:8443/Case%2Fpath, false", "https://INVENTORY.example:8443/Case%2Fpath/, true",
+            "https://inventory.example:8443, true"})
+    void targetMatchingFoldsNeitherSchemeNorPortAndDropsThePath(String filter, boolean match) {
         oneProxy();
-        rest.integration = req -> integration(BASE + "/{proxy}");
+        rest.integration = req -> integration(HOST + "/{proxy}");
         var result = list("REST", null, filter);
         assertEquals("COMPLETE", str(result, "status"));
         assertEquals(match ? 1 : 0, items(result).size());
         assertTrue(result.get("nextPosition").isJsonNull());
     }
 
+    // A gateway made for a path before #9 is that path's, so no listing by target finds it.
+    @ParameterizedTest @ValueSource(strings = {BASE, HOST})
+    void aGatewayWhoseBackendHasAPathMatchesNoTarget(String filter) {
+        oneProxy();
+        rest.integration = req -> integration(BASE + "/{proxy}");
+        var result = list("REST", null, filter);
+        assertEquals("COMPLETE", str(result, "status"));
+        assertEquals(0, items(result).size());
+    }
+
     @ParameterizedTest @CsvSource({"https,443", "http,80"})
     void implicitAndExplicitDefaultPortsAreEquivalent(String scheme, int port) {
         oneProxy("aws_ip_rotator_example_org");
         String endpoint = scheme + "://example.org";
-        rest.integration = req -> integration(endpoint + ":" + port + "/Base/{proxy}");
+        rest.integration = req -> integration(endpoint + ":" + port + "/{proxy}");
         assertEquals(1, items(list("REST", null, endpoint + "/Base")).size());
-        rest.integration = req -> integration(endpoint + "/Base/{proxy}");
+        rest.integration = req -> integration(endpoint + "/{proxy}");
         assertEquals(1, items(list("REST", null, endpoint + ":" + port + "/Base")).size());
     }
 

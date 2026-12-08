@@ -100,6 +100,12 @@ public class GatewayConfig {
         return host;
     }
 
+    /** Whether the gateway is a stage of the REST API: its host is the API's execute-api host in the API's region. */
+    boolean belongsTo(GatewayCleanup.Resource api) {
+        String prefix = api.id() + ".execute-api." + api.region() + ".";
+        return host != null && host.regionMatches(true, 0, prefix, 0, prefix.length());
+    }
+
     @Override
     public String toString() {
         return String.format("%s (%s, weight: %d%%)", gatewayUrl, region, weight);

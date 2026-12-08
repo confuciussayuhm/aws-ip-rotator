@@ -9,9 +9,7 @@ import software.amazon.awssdk.services.apigateway.model.*;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -20,10 +18,10 @@ import static org.junit.jupiter.api.Assertions.*;
 class TargetListingTest {
     private static final Duration BUDGET = Duration.ofSeconds(ProgressJob.MAX_WAIT_SECONDS);
     private static final int CROWD = 499;
-    private static final String TARGET = "https://target.example/base";
+    private static final String TARGET = "https://target.example";
     private static final String TARGET_NAME = "aws_ip_rotator_target_example";
     // java.net.URL reads this host and java.net.URI does not. The UI gives its gateway the name below.
-    private static final String UNDERSCORE_TARGET = "https://my_host.example.com/base";
+    private static final String UNDERSCORE_TARGET = "https://my_host.example.com";
     private static final String UNDERSCORE_NAME = "aws_ip_rotator_my_host_example_com";
     private final RotatorAccount account = new RotatorAccount();
     private final GatewayInventory inventory = account.inventory();
@@ -38,7 +36,7 @@ class TargetListingTest {
         var gateway = gateways(result).get(0).getAsJsonObject();
         assertEquals("us-east-1", gateway.get("region").getAsString());
         assertEquals("target-east", gateway.get("apiId").getAsString());
-        assertEquals("https://target.example/base", gateway.get("targetUrl").getAsString());
+        assertEquals("https://target.example", gateway.get("targetUrl").getAsString());
         assertEquals("https://target-east.execute-api.us-east-1.amazonaws.com/v1/", gateway.get("proxyUrl").getAsString());
         assertOnlyInspected("target-east");
     }
@@ -98,11 +96,11 @@ class TargetListingTest {
     @Test void creationForAHostWithAnUnderscoreFindsTheUiGatewayCreatesTheRestAndMapsThemAll() {
         add("us-east-1", api("underscore-east", UNDERSCORE_NAME), UNDERSCORE_TARGET + "/{proxy}");
         List<String> creates = new ArrayList<>();
-        Map<String, DomainConfig> domains = new LinkedHashMap<>();
+        var domains = new MappingStore();
         var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
-            creates.add(r + " " + t);
+            creates.add(r + " " + t.url());
             return new GatewayCreation.DeployedGateway(r, "underscore-west", "https://underscore-west.execute-api." + r + ".amazonaws.com/" + s + "/");
-        }, (t, g, active) -> MappingAddition.add(domains, t, g, true).toJson(), () -> true, e -> fail(e));
+        }, (t, g, active) -> MappingAddition.add(domains, t, g, true, e -> fail(e)).toJson(), () -> true, e -> fail(e));
 
         var out = JsonParser.parseString(creation.create(UNDERSCORE_TARGET, "v1", new String[]{"us-east-1", "eu-west-1"}, true, () -> true))
                 .getAsJsonObject();
@@ -117,7 +115,7 @@ class TargetListingTest {
         assertEquals(2, mapping.get("added").getAsInt());
         assertEquals(List.of("https://underscore-east.execute-api.us-east-1.amazonaws.com/v1",
                 "https://underscore-west.execute-api.eu-west-1.amazonaws.com/v1"),
-                domains.get("my_host.example.com").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
+                domains.find("my_host.example.com").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
     }
 
     // Gateway names are lowercase; an older version named the gateway after the host as typed, and it is still matched.
@@ -136,6 +134,21 @@ class TargetListingTest {
         assertEquals(List.of("mixed-east"), gateways(listing).asList().stream().map(g -> g.getAsJsonObject().get("apiId").getAsString()).toList());
         var page = list("us-east-1", "https://target.example");
         assertEquals(List.of("mixed-east"), items(page).asList().stream().map(i -> i.getAsJsonObject().get("id").getAsString()).toList());
+    }
+
+    // A gateway made for a path of the host before #9 is not the host's: neither listing by the host nor by the path finds it.
+    @Test void listingsByATargetWithAPathFindTheGatewaysOfItsHost() {
+        add("us-east-1", api("host-east", TARGET_NAME), TARGET + "/{proxy}");
+        add("us-east-1", api("path-east", TARGET_NAME), TARGET + "/base/{proxy}");
+
+        for (String target : new String[]{TARGET + "/base", TARGET + "/base/", TARGET}) {
+            var listing = rotators(new String[]{"us-east-1"}, target);
+            assertEquals(List.of("host-east"), gateways(listing).asList().stream()
+                    .map(g -> g.getAsJsonObject().get("apiId").getAsString()).toList(), target);
+            var page = list("us-east-1", target);
+            assertEquals(List.of("host-east"), items(page).asList().stream()
+                    .map(i -> i.getAsJsonObject().get("id").getAsString()).toList(), target);
+        }
     }
 
     @Test void withoutTargetUrlListingsStillCoverEveryApiWhateverItsName() {

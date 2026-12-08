@@ -35,6 +35,11 @@ import java.util.function.Supplier;
 
 /** Read-only inventory of the configured partition's API Gateway control planes. */
 public final class GatewayInventory {
+    /** Told the target of each rotator gateway the inventory reads from AWS, on the thread that read it. */
+    interface TargetReads {
+        void read(GatewayCleanup.Resource api, String targetUrl);
+    }
+
     private static final Gson GSON = new Gson();
     private static final int PAGE_SIZE = 25;
     private static final int MAX_PAGE_SIZE = 500;
@@ -47,18 +52,26 @@ public final class GatewayInventory {
     private final Map<String, List<String>> supported;
     private final Function<Region, ApiGatewayClient> restClient;
     private final Function<Region, ApiGatewayV2Client> v2Client;
+    private final TargetReads targetReads;
 
-    GatewayInventory(Region configuredRegion, IdentityProvider<? extends AwsCredentialsIdentity> credentials) {
+    GatewayInventory(Region configuredRegion, IdentityProvider<? extends AwsCredentialsIdentity> credentials,
+                     TargetReads targetReads) {
         this(configuredRegion,
                 r -> ApiGatewayClient.builder().region(r).credentialsProvider(credentials)
                         .endpointOverride(endpoint(REST_SERVICE, r)).build(),
                 r -> ApiGatewayV2Client.builder().region(r).credentialsProvider(credentials)
-                        .endpointOverride(endpoint(V2_SERVICE, r)).build());
+                        .endpointOverride(endpoint(V2_SERVICE, r)).build(),
+                targetReads);
     }
 
     // Only this package can substitute clients (offline tests). Callers supply region IDs, never endpoints.
     GatewayInventory(Region configuredRegion, Function<Region, ApiGatewayClient> restClient,
                      Function<Region, ApiGatewayV2Client> v2Client) {
+        this(configuredRegion, restClient, v2Client, (api, targetUrl) -> {});
+    }
+
+    GatewayInventory(Region configuredRegion, Function<Region, ApiGatewayClient> restClient,
+                     Function<Region, ApiGatewayV2Client> v2Client, TargetReads targetReads) {
         if (configuredRegion == null || !Region.regions().contains(configuredRegion) || configuredRegion.metadata() == null) {
             throw new IllegalArgumentException("Unknown configured AWS region");
         }
@@ -66,6 +79,7 @@ public final class GatewayInventory {
         this.supported = Map.of("REST", regionsFor(REST_SERVICE), "V2", regionsFor(V2_SERVICE));
         this.restClient = restClient;
         this.v2Client = v2Client;
+        this.targetReads = targetReads;
     }
 
     private List<String> regionsFor(ServiceMetadata service) {
@@ -91,12 +105,12 @@ public final class GatewayInventory {
      * <p>
      * Without targetUrl, a page holds up to 25 APIs of any kind. With targetUrl, a page covers up to 500 REST APIs and
      * keeps only those named as this extension names a gateway for that target ({@link AwsIpRotatorManager#gatewayName})
-     * whose backend is targetUrl. Only those named APIs have their integration read, so a page costs one call per 500
+     * whose backend is targetUrl without its path, the target the rotator makes gateways for. Only those named APIs have their integration read, so a page costs one call per 500
      * APIs plus two per candidate, however many other APIs the account holds. A renamed gateway is not found this way.
      */
     public String list(String region, String kind, String position, String targetUrl) {
         boolean filtered = targetUrl != null && !targetUrl.isEmpty();
-        return list(region, kind, position, filtered ? () -> Target.parseBackend(targetUrl) : null, false);
+        return list(region, kind, position, filtered ? () -> Target.parseBackend(targetUrl).withoutPath() : null, false);
     }
 
     /**
@@ -146,7 +160,7 @@ public final class GatewayInventory {
                 if (target != null) {
                     if (!target.gatewayName().equalsIgnoreCase(api.name())) continue;
                     try {
-                        if (!matches(client, api.id(), target)) continue;
+                        if (!matches(client, region.id(), api.id(), target)) continue;
                         item.addProperty("targetMatch", "MATCH");
                         if (dated && api.createdDate() != null) item.addProperty("createdDate", api.createdDate().toString());
                     } catch (RuntimeException e) {
@@ -171,9 +185,16 @@ public final class GatewayInventory {
         }
     }
 
-    private static boolean matches(ApiGatewayClient client, String apiId, Target target) {
-        String backend = rotatorBackend(client, apiId);
+    private boolean matches(ApiGatewayClient client, String region, String apiId, Target target) {
+        String backend = readBackend(client, region, apiId);
         return backend != null && target.equals(Target.parse(backend));
+    }
+
+    /** {@link #rotatorBackend}, told to targetReads when the API has one. */
+    private String readBackend(ApiGatewayClient client, String region, String apiId) {
+        String backend = rotatorBackend(client, apiId);
+        if (backend != null) targetReads.read(new GatewayCleanup.Resource(region, apiId), backend);
+        return backend;
     }
 
     /**
@@ -214,7 +235,8 @@ public final class GatewayInventory {
 
     /**
      * Every rotator gateway in the given regions (default: {@link #rotatorRegions()}), optionally only those for
-     * targetUrl: named as this extension names a gateway for that target, and with targetUrl as backend. Only named
+     * targetUrl: named as this extension names a gateway for that target, and with targetUrl without its path as backend,
+     * the target the rotator makes gateways for. Only named
      * APIs have their backend read, so a region costs one call per 500 APIs plus a few per candidate; a renamed
      * gateway is found only without targetUrl. Regions are read completely and in parallel; regions unfinished after
      * budget report TIMEOUT.
@@ -226,7 +248,7 @@ public final class GatewayInventory {
         }
         Target target = null;
         if (targetUrl != null && !targetUrl.isEmpty()) {
-            target = Target.parseBackend(targetUrl);
+            target = Target.parseBackend(targetUrl).withoutPath();
         }
         Target filter = target;
         Predicate<String> named = target == null ? name -> true : target.gatewayName()::equalsIgnoreCase;
@@ -290,7 +312,7 @@ public final class GatewayInventory {
                 for (RestApi api : page.items()) {
                     if (!named.test(api.name())) continue;
                     try {
-                        String backend = rotatorBackend(client, api.id());
+                        String backend = readBackend(client, region, api.id());
                         if (backend == null || (filter != null && !sameTarget(filter, backend))) continue;
                         found.add(rotatorRow(client, region, api, backend));
                     } catch (RuntimeException e) {
@@ -343,6 +365,28 @@ public final class GatewayInventory {
         }
         try (ApiGatewayClient client = restClient.apply(Region.of(region))) {
             return stageUrl(client, region, apiId);
+        }
+    }
+
+    /**
+     * The target of the rotator gateway at gatewayUrl, an execute-api stage URL ({@link GatewayConfig#STAGE_URL}) in a
+     * REST region of the connected partition, read from AWS as the listings read it and told to targetReads. Null, with
+     * nothing read, for any other URL; null too for an API that is not rotator-shaped or whose target is no HTTP(S) URL.
+     * Throws when AWS cannot be read.
+     */
+    Target target(String gatewayUrl) {
+        var stage = GatewayConfig.STAGE_URL.matcher(gatewayUrl);
+        if (!stage.matches() || !supported.get("REST").contains(stage.group(2))) return null;
+        String apiId = stage.group(1), region = stage.group(2);
+        String backend;
+        try (ApiGatewayClient client = restClient.apply(Region.of(region))) {
+            backend = readBackend(client, region, apiId);
+        }
+        if (backend == null) return null;
+        try {
+            return Target.parseBackend(backend);
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 

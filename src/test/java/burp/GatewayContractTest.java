@@ -11,7 +11,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -58,10 +57,9 @@ class GatewayContractTest {
     }
 
     @Test void echoesHeaderNamesAndEachGatewayResultForADomain() throws IOException {
-        var domain = new DomainConfig("target.example");
-        domain.addGateway(new GatewayConfig(BLOCKED, "ap-southeast-2"));
-        domain.addGateway(new GatewayConfig(HOME, ""));
-        Map<String, DomainConfig> domains = new LinkedHashMap<>(Map.of(domain.getDomain(), domain));
+        var domains = new MappingStore();
+        domains.addGateway("target.example", new GatewayConfig(BLOCKED, "ap-southeast-2"));
+        domains.addGateway("target.example", new GatewayConfig(HOME, ""));
         var bridge = new GatewayAdministration();
         bridge.setProbe(new GatewayProbe(SENDER));
         bridge.setMappingAccess(new MappingAccess(domains, () -> false, new MappingTableModel(domains, (d, enabled) -> {})));

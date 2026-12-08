@@ -1,0 +1,66 @@
+package burp;
+
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Takes a deleted REST API's gateways out of the domain mappings, so no mapping keeps routing to an API that no longer
+ * exists. Every path that deletes a gateway in AWS runs it once AWS accepted the deletion. The caller saves and
+ * displays the result.
+ */
+final class MappingRemoval {
+    private MappingRemoval() {}
+
+    /** A mapping the removal changed: its domain, how many gateways it lost, how many it holds, whether it rotates now. */
+    record Result(String domain, int removed, int gatewayCount, boolean effective) {
+        /** One entry of the "mappings" array of a gateway deletion result. */
+        JsonObject toJson() {
+            var m = new JsonObject();
+            m.addProperty("domain", domain);
+            m.addProperty("removed", removed);
+            m.addProperty("gatewayCount", gatewayCount);
+            m.addProperty("effective", effective);
+            return m;
+        }
+    }
+
+    /** Whether any mapping holds a gateway of the REST API. */
+    static boolean uses(MappingStore mappings, GatewayCleanup.Resource api) {
+        return mappings.all().stream().anyMatch(mapping -> mapping.holdsGatewayOf(api));
+    }
+
+    /** Removes every gateway of the REST API from every mapping. One result per mapping that changed. */
+    static List<Result> remove(MappingStore mappings, GatewayCleanup.Resource api, boolean masterEnabled) {
+        List<Result> changed = new ArrayList<>();
+        for (DomainConfig dc : mappings.all()) {
+            int removed = dc.removeGatewaysOf(api);
+            if (removed > 0) changed.add(new Result(dc.getDomain(), removed, dc.getGatewayCount(), dc.isEffective(masterEnabled)));
+        }
+        return changed;
+    }
+
+    /**
+     * Takes the REST API's gateways out of every mapping when targetUrl, the target AWS lists for it, has a path. A
+     * mapping sends every path of its host through each of its gateways, so one made for a path would send requests to
+     * that path's subtree; the store refuses them, but a project saved earlier can still hold one, and a saved gateway
+     * has no target until the rotator reads it from AWS. Returns one line per mapping changed, naming the gateway and its
+     * path, for the log; none when targetUrl has no path or is no HTTP(S) URL. The caller saves and displays the mappings.
+     */
+    static List<String> removeMadeForAPath(MappingStore mappings, GatewayCleanup.Resource api, String targetUrl) {
+        Target target;
+        try {
+            target = Target.parseBackend(targetUrl);
+        } catch (IllegalArgumentException e) {
+            return List.of();
+        }
+        if (!target.hasPath()) return List.of();
+        List<String> log = new ArrayList<>();
+        for (Result m : remove(mappings, api, false)) {
+            log.add("Removed REST API " + api.id() + " in " + api.region() + " from mapping " + m.domain()
+                    + ": it was made for " + target.pathAndWhy() + ". Update Gateway to " + target.withoutPath().url()
+                    + " to use it again.");
+        }
+        return log;
+    }
+}

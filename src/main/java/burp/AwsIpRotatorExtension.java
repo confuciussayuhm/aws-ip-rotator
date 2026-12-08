@@ -22,7 +22,6 @@ import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
-import java.net.MalformedURLException;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -61,6 +60,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private Logging logging;
     private AwsIpRotatorConfig config;
     private AwsIpRotatorManager awsManager;
+    private ProjectSettings settings;
+    private AwsSession session;
     private final GatewayAdministration gatewayAdmin = new GatewayAdministration();
     private boolean bridgeRegistered;
     private JCheckBox allowMcp;
@@ -69,6 +70,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private DefaultTableModel gatewaysTableModel;
     private MappingTableModel mappingsTableModel;
     private Runnable refreshMappingDetails = () -> { };
+    private MappingUpdates mappingUpdates;
     private JButton refreshButton;
     private JButton deleteButton;
 
@@ -83,6 +85,15 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Load persisted domain mappings from Burp project
         loadDomainMappings();
+        // The table and the details pane exist once the UI is built, before AWS can report a change.
+        mappingUpdates = new MappingUpdates(config.mappings, () -> config.enabled, mapping -> mappingsTableModel.show(mapping),
+                this::mappingsChanged, logging::logToOutput);
+
+        // The AWS Configuration settings and MCP opt-ins this project saved; the tabs fill from them as they are built.
+        settings = new ProjectSettings(api.persistence().extensionData(), PersistedObject::persistedObject);
+        session = new AwsSession(settings, AwsIpRotatorManager::connect, AwsIpRotatorExtension::inBackground,
+                SwingUtilities::invokeLater, logging::logToOutput, logging::logToError);
+        api.extension().registerUnloadingHandler(session::close);
 
         // Register HTTP handler
         api.http().registerHttpHandler(new AwsIpRotatorHttpHandler());
@@ -143,20 +154,41 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 relayed);
     }
 
+    // Off Burp's loading thread, so a slow AWS answer does not hold up the extension loading.
+    private static void inBackground(Runnable task) {
+        Thread thread = new Thread(task, "AWS IP Rotator: connect with the project's saved login");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    // On the EDT: the connection the project's saved login made as it opened.
+    private void useSavedConnection(AwsIpRotatorManager manager, boolean gatewayAdministration) {
+        if (unloaded) {
+            manager.close();
+            return;
+        }
+        awsManager = manager;
+        allowMcp.setEnabled(bridgeRegistered);
+        if (gatewayAdministration && bridgeRegistered) {
+            allowMcp.setSelected(true);
+            enableGatewayAdministration(manager);
+        }
+    }
+
     private void enableGatewayAdministration(AwsIpRotatorManager manager) {
         GatewayCleanup cleanup = new GatewayCleanup(manager.cleanupBackend(),
                 new GatewayCleanup.Mappings() {
-                    public boolean uses(GatewayCleanup.Resource r) { return UiCall.run(() -> isMapped(r)); }
+                    public boolean uses(GatewayCleanup.Resource r) { return UiCall.run(() -> MappingRemoval.uses(config.mappings, r)); }
                     public boolean editable() { return gatewayAdmin.hasMappingAccess(); }
                     public com.google.gson.JsonArray remove(GatewayCleanup.Resource r) { return removeFromMappings(r); }
                 },
                 r -> {
                     logging.logToOutput("MCP cleanup: REST API " + r.id() + " in " + r.region() + " is deleted");
                     SwingUtilities.invokeLater(() -> {
-                        if (!unloaded && awsManager == manager) removeGatewayRow(r.region(), r.id());
+                        if (!unloaded && awsManager == manager) removeGatewayRow(r);
                     });
                 });
-        var inventory = manager.inventory();
+        var inventory = manager.inventory(this::targetRead);
         var creation = new GatewayCreation(
                 (region, position, target) -> {
                     long started = System.nanoTime();
@@ -173,11 +205,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
         gatewayAdmin.enable(inventory, cleanup, creation);
     }
 
-    private GatewayCreation.DeployedGateway createForMcp(AwsIpRotatorManager manager, String target, String region, String stage) throws Exception {
+    private GatewayCreation.DeployedGateway createForMcp(AwsIpRotatorManager manager, Target target, String region, String stage) throws Exception {
         long started = System.nanoTime();
         try {
             var g = manager.createGatewayInRegionOrThrow(target, region, stage);
-            logging.logToOutput("MCP creation: created REST API " + g.apiId + " in " + g.region + " for " + target + " in "
+            logging.logToOutput("MCP creation: created REST API " + g.apiId + " in " + g.region + " for " + target.url() + " in "
                     + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms");
             SwingUtilities.invokeLater(() -> {
                 if (!unloaded && awsManager == manager) {
@@ -186,7 +218,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             });
             return new GatewayCreation.DeployedGateway(g.region, g.apiId, g.proxyUrl);
         } catch (Exception e) {
-            logging.logToError("MCP creation failed in " + region + " for " + target + ": " + e.getMessage());
+            logging.logToError("MCP creation failed in " + region + " for " + target.url() + ": " + e.getMessage());
             throw e;
         }
     }
@@ -196,65 +228,26 @@ public class AwsIpRotatorExtension implements BurpExtension {
             List<GatewayCreation.DeployedGateway> gateways, java.util.function.BooleanSupplier active) {
         return UiCall.run(() -> {
             if (unloaded || awsManager != manager || !active.getAsBoolean()) throw new IllegalStateException("Session changed.");
-            var added = MappingAddition.add(config.domainConfigs, target, gateways, config.enabled);
+            var added = MappingAddition.add(config.mappings, target, gateways, config.enabled,
+                    reason -> logging.logToError("MCP creation: left a gateway out of mapping " + target.host() + ": " + reason));
             String key = added.domain();
-            DomainConfig dc = config.domainConfigs.get(key);
-            boolean listed = false;
-            for (int i = 0; i < mappingsTableModel.getRowCount() && !listed; i++) {
-                if (key.equals(mappingsTableModel.getValueAt(i, 0))) {
-                    mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
-                    listed = true;
-                }
-            }
-            if (!listed) mappingsTableModel.addMapping(dc);
-            saveDomainMappings();
-            refreshMappingDetails.run();
+            mappingsChanged(config.mappings.find(key));
             logging.logToOutput("MCP creation: added " + added.added() + " gateway(s) to mapping " + key);
             return added.toJson();
         });
     }
 
-    private static boolean usesApi(GatewayConfig gateway, GatewayCleanup.Resource resource) {
-        String prefix = resource.id() + ".execute-api." + resource.region() + ".";
-        String host = gateway.host();
-        return host != null && host.regionMatches(true, 0, prefix, 0, prefix.length());
-    }
-
-    private boolean isMapped(GatewayCleanup.Resource resource) {
-        return config.domainConfigs.values().stream()
-                .anyMatch(domain -> domain.getGateways().stream().anyMatch(g -> usesApi(g, resource)));
-    }
-
-    // Runs after AWS accepted the deletion: a mapping must not keep routing to an API that no longer exists.
+    // Runs after AWS accepted the deletion, for Delete Gateway in the AWS Gateways table and for delete_aws_gateways.
     private com.google.gson.JsonArray removeFromMappings(GatewayCleanup.Resource resource) {
-        return UiCall.run(() -> {
-            var changed = new com.google.gson.JsonArray();
-            for (DomainConfig dc : config.domainConfigs.values()) {
-                int removed = 0;
-                for (GatewayConfig g : dc.getGateways()) {
-                    if (usesApi(g, resource)) {
-                        dc.removeGateway(g);
-                        removed++;
-                    }
-                }
-                if (removed == 0) continue;
-                for (int i = 0; i < mappingsTableModel.getRowCount(); i++) {
-                    if (dc.getDomain().equals(mappingsTableModel.getValueAt(i, 0))) {
-                        mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
-                        break;
-                    }
-                }
-                logging.logToOutput("MCP cleanup: removed deleted REST API " + resource.id() + " from mapping " + dc.getDomain());
-                var m = new com.google.gson.JsonObject();
-                m.addProperty("domain", dc.getDomain());
-                m.addProperty("removed", removed);
-                m.addProperty("gatewayCount", dc.getGatewayCount());
-                m.addProperty("effective", dc.isEffective(config.enabled));
-                changed.add(m);
-            }
-            saveDomainMappings();
-            refreshMappingDetails.run();
-            return changed;
+        return UiCall.run(() -> mappingUpdates.deleted(resource));
+    }
+
+    // Any thread: the rotator read a gateway's target from AWS, in a refresh of the AWS Gateways table, an MCP listing,
+    // the check before MCP creation or Add Gateway. It is the first time the rotator learns the target of a gateway a
+    // saved project mapped, which may have been made for a path of its host.
+    private void targetRead(GatewayCleanup.Resource api, String targetUrl) {
+        SwingUtilities.invokeLater(() -> {
+            if (!unloaded) mappingUpdates.targetRead(api, targetUrl);
         });
     }
 
@@ -281,40 +274,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
         try {
             PersistedObject persistedData = api.persistence().extensionData();
 
-            // Clear existing data
-            for (String key : persistedData.childObjectKeys()) {
-                persistedData.deleteChildObject(key);
-            }
-
             // Save enabled state
             persistedData.setBoolean("enabled", config.enabled);
             persistedData.setBoolean("preserveOriginalHost", config.preserveOriginalHost);
 
-            // Save each domain configuration
-            int domainIndex = 0;
-            for (Map.Entry<String, DomainConfig> entry : config.domainConfigs.entrySet()) {
-                String domain = entry.getKey();
-                DomainConfig domainConfig = entry.getValue();
-
-                PersistedObject domainObj = PersistedObject.persistedObject();
-                domainObj.setString("domain", domain);
-                domainObj.setString("strategy", domainConfig.getStrategy().name());
-                domainObj.setBoolean("enabled", domainConfig.isEnabled());
-
-                // Save gateways for this domain
-                List<GatewayConfig> gateways = domainConfig.getGateways();
-                for (int i = 0; i < gateways.size(); i++) {
-                    GatewayConfig gateway = gateways.get(i);
-                    PersistedObject gatewayObj = PersistedObject.persistedObject();
-                    gatewayObj.setString("url", gateway.getGatewayUrl());
-                    gatewayObj.setString("region", gateway.getRegion());
-                    gatewayObj.setInteger("weight", gateway.getWeight());
-                    domainObj.setChildObject("gateway_" + i, gatewayObj);
-                }
-
-                persistedData.setChildObject("domain_" + domainIndex, domainObj);
-                domainIndex++;
-            }
+            // Only the domain_ records are rewritten; the project's other records stay.
+            config.mappings.save(persistedData, PersistedObject::persistedObject);
 
             logging.logToOutput("Domain mappings saved to project file");
         } catch (Exception e) {
@@ -340,55 +305,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 config.preserveOriginalHost = preserveOriginalHost;
             }
 
-            // Load domain configurations
-            config.domainConfigs.clear();
-            for (String domainKey : persistedData.childObjectKeys()) {
-                if (!domainKey.startsWith("domain_")) {
-                    continue;
-                }
+            // Load domain configurations; hosts saved in several cases merge into one mapping.
+            config.mappings.load(persistedData, logging::logToOutput);
 
-                PersistedObject domainObj = persistedData.getChildObject(domainKey);
-                String domain = domainObj.getString("domain");
-                String strategyName = domainObj.getString("strategy");
-
-                if (domain == null) {
-                    continue;
-                }
-
-                DomainConfig domainConfig = new DomainConfig(domain);
-                domainConfig.setEnabled(MappingPreference.read(domainObj));
-
-                // Set rotation strategy
-                if (strategyName != null) {
-                    try {
-                        domainConfig.setStrategy(DomainConfig.RotationStrategy.valueOf(strategyName));
-                    } catch (IllegalArgumentException e) {
-                        // Use default strategy if invalid
-                    }
-                }
-
-                // Load gateways for this domain
-                for (String gatewayKey : domainObj.childObjectKeys()) {
-                    if (!gatewayKey.startsWith("gateway_")) {
-                        continue;
-                    }
-
-                    PersistedObject gatewayObj = domainObj.getChildObject(gatewayKey);
-                    String url = gatewayObj.getString("url");
-                    String region = gatewayObj.getString("region");
-                    Integer weight = gatewayObj.getInteger("weight");
-
-                    if (url != null && region != null) {
-                        GatewayConfig gateway = new GatewayConfig(url, region, weight != null ? weight : 100);
-                        domainConfig.addGateway(gateway);
-                    }
-                }
-
-                config.domainConfigs.put(domain, domainConfig);
-            }
-
-            if (!config.domainConfigs.isEmpty()) {
-                logging.logToOutput("Loaded " + config.domainConfigs.size() + " domain mapping(s) from project file");
+            if (!config.mappings.all().isEmpty()) {
+                logging.logToOutput("Loaded " + config.mappings.all().size() + " domain mapping(s) from project file");
             }
         } catch (Exception e) {
             logging.logToError("Failed to load domain mappings: " + e.getMessage());
@@ -460,9 +381,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
         JPanel domainsPanel = new JPanel(new BorderLayout(5, 5));
         domainsPanel.setBorder(BorderFactory.createTitledBorder("Configured Domains"));
 
-        mappingsTableModel = new MappingTableModel(config.domainConfigs, (domain, enabled) -> {
+        mappingsTableModel = new MappingTableModel(config.mappings, (domain, enabled) -> {
             try {
-                MappingPreference.write(api.persistence().extensionData(), domain, enabled);
+                MappingStore.saveEnabled(api.persistence().extensionData(), domain, enabled);
             } catch (RuntimeException failure) {
                 logging.logToError("Could not save domain mapping state; no change applied.");
                 throw new IllegalStateException("Could not save domain mapping state; no change applied.", failure);
@@ -470,8 +391,16 @@ public class AwsIpRotatorExtension implements BurpExtension {
         });
         JCheckBox mappingAccess = new JCheckBox("Allow MCP to list and change mappings");
         mappingAccess.setEnabled(bridgeRegistered);
-        mappingAccess.addActionListener(e -> gatewayAdmin.setMappingAccess(mappingAccess.isSelected() && !unloaded
-                ? new MappingAccess(config.domainConfigs, () -> config.enabled, mappingsTableModel) : null));
+        mappingAccess.addActionListener(e -> {
+            settings.saveMappingAccess(mappingAccess.isSelected());
+            gatewayAdmin.setMappingAccess(mappingAccess.isSelected() && !unloaded
+                    ? new MappingAccess(config.mappings, () -> config.enabled, mappingsTableModel) : null);
+        });
+        // Ticked in the project as it was saved, it is ticked again as the project opens.
+        if (bridgeRegistered && settings.mappingAccess()) {
+            mappingAccess.setSelected(true);
+            gatewayAdmin.setMappingAccess(new MappingAccess(config.mappings, () -> config.enabled, mappingsTableModel));
+        }
         topPanel.add(mappingAccess);
 
         JTable domainsTable = new JTable(mappingsTableModel) {
@@ -544,8 +473,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         refreshMappingDetails = () -> {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             if (row >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
                 if (dc != null) {
                     updateGatewayDetails(dc, gatewayListModel, strategyCombo);
                 }
@@ -559,13 +487,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
         strategyCombo.addActionListener(e -> {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             if (row >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
                 if (dc != null) {
                     DomainConfig.RotationStrategy newStrategy = (DomainConfig.RotationStrategy) strategyCombo.getSelectedItem();
                     dc.setStrategy(newStrategy);
                     mappingsTableModel.setValueAt(newStrategy.toString(), row, 2);
-                    logging.logToOutput("Changed rotation strategy for " + domain + " to " + newStrategy);
+                    logging.logToOutput("Changed rotation strategy for " + dc.getDomain() + " to " + newStrategy);
                     saveDomainMappings();
                 }
             }
@@ -580,16 +507,15 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
             if (domain != null && !domain.trim().isEmpty()) {
                 domain = domain.trim();
-                if (config.domainConfigs.containsKey(domain)) {
+                if (config.mappings.find(domain) != null) {
                     JOptionPane.showMessageDialog(mainPanel,
                         "Domain already exists!",
                         "Duplicate Domain",
                         JOptionPane.WARNING_MESSAGE);
                 } else {
-                    DomainConfig dc = new DomainConfig(domain);
-                    config.domainConfigs.put(domain, dc);
+                    DomainConfig dc = config.mappings.ensure(domain);
                     mappingsTableModel.addMapping(dc);
-                    logging.logToOutput("Added domain: " + domain);
+                    logging.logToOutput("Added domain: " + dc.getDomain());
                     saveDomainMappings();
                 }
             }
@@ -606,7 +532,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     JOptionPane.YES_NO_OPTION);
 
                 if (confirm == JOptionPane.YES_OPTION) {
-                    config.domainConfigs.remove(domain);
+                    config.mappings.remove(domain);
                     mappingsTableModel.removeRow(row);
                     gatewayListModel.clear();
                     logging.logToOutput("Removed domain: " + domain);
@@ -622,14 +548,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Clear all button
         clearAllButton.addActionListener(e -> {
-            if (!config.domainConfigs.isEmpty()) {
+            if (!config.mappings.all().isEmpty()) {
                 int confirm = JOptionPane.showConfirmDialog(mainPanel,
                     "Remove all domains and gateways?",
                     "Confirm Clear",
                     JOptionPane.YES_NO_OPTION);
 
                 if (confirm == JOptionPane.YES_OPTION) {
-                    config.domainConfigs.clear();
+                    config.mappings.clear();
                     mappingsTableModel.setRowCount(0);
                     gatewayListModel.clear();
                     logging.logToOutput("Cleared all domain configurations");
@@ -642,9 +568,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
         addGatewayButton.addActionListener(e -> {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             if (row >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
-                addGatewayToDomain(dc, domainsTable, row, gatewayListModel);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
+                if (dc != null) addGatewayToDomain(dc.getDomain());
             } else {
                 JOptionPane.showMessageDialog(mainPanel,
                     "Please select a domain first",
@@ -658,8 +583,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             int gatewayIndex = gatewayList.getSelectedIndex();
             if (row >= 0 && gatewayIndex >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
                 if (dc != null) {
                     List<GatewayConfig> gateways = dc.getGateways();
                     if (gatewayIndex < gateways.size()) {
@@ -667,7 +591,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         dc.removeGateway(gateway);
                         gatewayListModel.remove(gatewayIndex);
                         mappingsTableModel.setValueAt(dc.getGatewayCount(), row, 1);
-                        logging.logToOutput("Removed gateway from " + domain + ": " + gateway.getGatewayUrl());
+                        logging.logToOutput("Removed gateway from " + dc.getDomain() + ": " + gateway.getGatewayUrl());
                         saveDomainMappings();
                     }
                 }
@@ -684,8 +608,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             int gatewayIndex = gatewayList.getSelectedIndex();
             if (row >= 0 && gatewayIndex >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
                 if (dc != null) {
                     List<GatewayConfig> gateways = dc.getGateways();
                     if (gatewayIndex < gateways.size()) {
@@ -717,37 +640,75 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
-     * Add a gateway to a domain
+     * Add Gateway in the Domain Mappings tab. While connected to AWS, the target of an execute-api stage URL is read from
+     * AWS first, off the event thread, so the store refuses a gateway made for a path of its host. Any other URL, or one
+     * added while not connected, goes in unchecked; if it was made for a path, it leaves the mapping the first time the
+     * rotator reads its target.
      */
-    private void addGatewayToDomain(DomainConfig dc, JTable domainsTable, int row,
-                                    DefaultListModel<String> gatewayListModel) {
+    private void addGatewayToDomain(String domain) {
         String gatewayUrl = JOptionPane.showInputDialog(mainPanel,
             "Enter AWS IP Rotator Gateway URL:",
             "Add Gateway",
             JOptionPane.PLAIN_MESSAGE);
+        if (gatewayUrl == null || gatewayUrl.trim().isEmpty()) return;
+        String url = gatewayUrl.trim();
 
-        if (gatewayUrl != null && !gatewayUrl.trim().isEmpty()) {
-            gatewayUrl = gatewayUrl.trim();
-
-            // Extract region from URL (e.g., us-east-1 from execute-api.us-east-1.amazonaws.com)
-            String region = extractRegionFromUrl(gatewayUrl);
-
-            try {
-                new URL(gatewayUrl);
-                GatewayConfig gateway = new GatewayConfig(gatewayUrl, region);
-                dc.addGateway(gateway);
-                mappingsTableModel.setValueAt(dc.getGatewayCount(), row, 1);
-                gatewayListModel.addElement(String.format("%s (%s) [weight: %d%%]",
-                    gateway.getGatewayUrl(), gateway.getRegion(), gateway.getWeight()));
-                logging.logToOutput("Added gateway to " + dc.getDomain() + ": " + gatewayUrl + " (region: " + region + ")");
-                saveDomainMappings();
-            } catch (MalformedURLException ex) {
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Invalid URL format!",
-                    "Error",
-                    JOptionPane.ERROR_MESSAGE);
-            }
+        // Extract region from URL (e.g., us-east-1 from execute-api.us-east-1.amazonaws.com)
+        GatewayConfig gateway = new GatewayConfig(url, extractRegionFromUrl(url));
+        AwsIpRotatorManager manager = awsManager;
+        if (manager == null || !gateway.isExecuteApiStage()) {
+            addGatewayToDomain(domain, gateway, null);
+            return;
         }
+        new SwingWorker<Target, Void>() {
+            @Override
+            protected Target doInBackground() {
+                return manager.inventory(AwsIpRotatorExtension.this::targetRead).target(url);
+            }
+
+            @Override
+            protected void done() {
+                if (unloaded) return;
+                Target target = null;
+                try {
+                    target = get();
+                } catch (InterruptedException | java.util.concurrent.ExecutionException e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    logging.logToError("Could not read the target of gateway " + gateway.label() + " from AWS: "
+                            + cause.getMessage() + ". It goes into mapping " + domain + " unchecked; if it was made for "
+                            + "a path, it leaves the mapping the first time the rotator reads its target.");
+                }
+                if (config.mappings.find(domain) == null) {
+                    logging.logToOutput("Did not add gateway " + url + ": the mapping " + domain + " was removed meanwhile.");
+                    return;
+                }
+                addGatewayToDomain(domain, gateway, target);
+            }
+        }.execute();
+    }
+
+    // On the event thread. The store refuses a URL the rotator cannot send to, or a gateway whose target, when known,
+    // has a path, saying why.
+    private void addGatewayToDomain(String domain, GatewayConfig gateway, Target target) {
+        try {
+            config.mappings.addGateway(domain, gateway, target);
+        } catch (IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(mainPanel,
+                ex.getMessage(),
+                "Invalid Gateway URL",
+                JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        logging.logToOutput("Added gateway to " + domain + ": " + gateway.getGatewayUrl() + " (region: " + gateway.getRegion() + ")");
+        mappingsChanged(config.mappings.find(domain));
+    }
+
+    // On the event thread, after mappings changed: the table shows each changed one's gateway count, the mappings are
+    // saved with the project, and the selected mapping's details show its gateways again.
+    private void mappingsChanged(DomainConfig... changed) {
+        for (DomainConfig mapping : changed) mappingsTableModel.show(mapping);
+        saveDomainMappings();
+        refreshMappingDetails.run();
     }
 
     /**
@@ -769,15 +730,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     throw new NumberFormatException();
                 }
 
-                // Remove old and add new with updated weight
-                dc.removeGateway(oldGateway);
-                GatewayConfig newGateway = new GatewayConfig(oldGateway.getGatewayUrl(),
-                    oldGateway.getRegion(), weight);
-                dc.addGateway(newGateway);
+                // Change the weight in place: the gateway keeps its place in the mapping and is not added again
+                config.mappings.setWeight(dc.getDomain(), oldGateway.getGatewayUrl(), weight);
 
                 // Update display
                 gatewayListModel.set(gatewayIndex, String.format("%s (%s) [weight: %d%%]",
-                    newGateway.getGatewayUrl(), newGateway.getRegion(), newGateway.getWeight()));
+                    oldGateway.getGatewayUrl(), oldGateway.getRegion(), weight));
 
                 logging.logToOutput("Updated gateway weight for " + dc.getDomain() + ": " + oldGateway.getGatewayUrl() + " to " + weight + "%");
                 saveDomainMappings();
@@ -858,23 +816,33 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int[] selectedRows = gatewaysTable.getSelectedRows();
             if (selectedRows.length > 0) {
                 int addedCount = 0;
+                List<String> notAdded = new ArrayList<>();
                 for (int viewRow : selectedRows) {
                     // Convert view row to model row (important when table is sorted)
                     int modelRow = gatewaysTable.convertRowIndexToModel(viewRow);
                     String targetUrl = (String) gatewaysTableModel.getValueAt(modelRow, 2);
                     String proxyUrl = (String) gatewaysTableModel.getValueAt(modelRow, 3);
-                    useGatewayForMapping(targetUrl, proxyUrl);
-                    addedCount++;
+                    try {
+                        useGatewayForMapping(targetUrl, proxyUrl);
+                        addedCount++;
+                    } catch (IllegalArgumentException ex) {
+                        notAdded.add(ex.getMessage());
+                    }
                 }
+                if (addedCount > 0) saveDomainMappings();
 
-                // Show single success message for all added gateways
-                String message = addedCount == 1
-                    ? "Added 1 gateway to domain mappings"
-                    : String.format("Added %d gateways to domain mappings", addedCount);
+                // One message for every selected gateway
+                StringBuilder message = new StringBuilder(addedCount == 1
+                    ? "Added 1 gateway to domain mappings."
+                    : String.format("Added %d gateways to domain mappings.", addedCount));
+                if (!notAdded.isEmpty()) {
+                    message.append("\n\nNot added:");
+                    for (String reason : notAdded) message.append("\n- ").append(reason);
+                }
                 JOptionPane.showMessageDialog(mainPanel,
-                    message,
-                    "Success",
-                    JOptionPane.INFORMATION_MESSAGE);
+                    message.toString(),
+                    notAdded.isEmpty() ? "Success" : "Some gateways not added",
+                    notAdded.isEmpty() ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
             } else {
                 JOptionPane.showMessageDialog(mainPanel,
                     "Please select at least one gateway to use",
@@ -920,17 +888,13 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     logging.logToOutput("Deleting " + selectedRows.length + " gateway(s) (parallel execution)...");
 
                     // Collect gateway info before deletion
-                    List<Map<String, String>> gatewaysToDelete = new ArrayList<>();
-                    for (int i = 0; i < selectedRows.length; i++) {
-                        int viewRow = selectedRows[i];
+                    List<GatewayTableDeletion.Gateway> gatewaysToDelete = new ArrayList<>();
+                    for (int viewRow : selectedRows) {
                         int modelRow = gatewaysTable.convertRowIndexToModel(viewRow);
-
-                        Map<String, String> gatewayInfo = new HashMap<>();
-                        gatewayInfo.put("apiId", (String) gatewaysTableModel.getValueAt(modelRow, 0));
-                        gatewayInfo.put("name", (String) gatewaysTableModel.getValueAt(modelRow, 1));
-                        gatewayInfo.put("region", (String) gatewaysTableModel.getValueAt(modelRow, 4));
-                        gatewayInfo.put("modelRow", String.valueOf(modelRow));
-                        gatewaysToDelete.add(gatewayInfo);
+                        gatewaysToDelete.add(new GatewayTableDeletion.Gateway(
+                                new GatewayCleanup.Resource((String) gatewaysTableModel.getValueAt(modelRow, 4),
+                                        (String) gatewaysTableModel.getValueAt(modelRow, 0)),
+                                (String) gatewaysTableModel.getValueAt(modelRow, 1)));
                     }
 
                     // Disable controls while the parallel deletion runs
@@ -938,57 +902,30 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                     final int totalToDelete = gatewaysToDelete.size();
 
-                    // Use SwingWorker to delete gateways in background. Rows are removed from the
-                    // table as each delete succeeds (incremental UI); failures keep the real AWS
-                    // error message.
+                    // Each gateway AWS deletes leaves the table at once and is taken out of the domain mappings;
+                    // failures keep the real AWS error message.
+                    var deletion = new GatewayTableDeletion(
+                            api -> {
+                                var manager = awsManager;
+                                if (manager == null) throw new IllegalStateException("AWS manager not initialized");
+                                manager.deleteGatewayInRegionOrThrow(api.id(), api.region());
+                            },
+                            this::removeFromMappings,
+                            r -> {
+                                logging.logToOutput("Deleted gateway: " + r.id() + " in region " + r.region());
+                                SwingUtilities.invokeLater(() -> removeGatewayRow(r));
+                            });
                     SwingWorker<List<String>, Void> worker = new SwingWorker<>() {
                         @Override
                         protected List<String> doInBackground() {
-                            List<String> failures = Collections.synchronizedList(new ArrayList<>());
-
-                            // Create executor service for parallel execution
-                            ExecutorService executor = Executors.newFixedThreadPool(Math.min(totalToDelete, 8));
-                            List<CompletableFuture<Void>> futures = new ArrayList<>();
-
-                            for (Map<String, String> gateway : gatewaysToDelete) {
-                                CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
-                                    String apiId = gateway.get("apiId");
-                                    String name = gateway.get("name");
-                                    String region = gateway.get("region");
-
-                                    try {
-                                        if (awsManager == null) {
-                                            throw new IllegalStateException("AWS manager not initialized");
-                                        }
-                                        awsManager.deleteGatewayInRegionOrThrow(apiId, region);
-                                        logging.logToOutput("Deleted gateway: " + apiId + " in region " + region);
-                                        // Remove this row from the table immediately on the EDT
-                                        SwingUtilities.invokeLater(() -> removeGatewayRow(apiId));
-                                    } catch (Exception e) {
-                                        failures.add(name + " (" + apiId + ") - " + region + ": " + e.getMessage());
-                                        logging.logToError("Failed to delete gateway " + apiId + " in region " + region + ": " + e.getMessage());
-                                    }
-                                }, executor);
-
-                                futures.add(future);
-                            }
-
-                            // Wait for all to complete
-                            try {
-                                CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-                            } catch (Exception e) {
-                                logging.logToError("Error during parallel gateway deletion: " + e.getMessage());
-                            } finally {
-                                executor.shutdown();
-                            }
-
-                            return failures;
+                            return deletion.delete(gatewaysToDelete);
                         }
 
                         @Override
                         protected void done() {
                             try {
                                 List<String> failures = get();
+                                for (String failure : failures) logging.logToError("Failed to delete gateway " + failure);
                                 int failureCount = failures.size();
                                 int successCount = totalToDelete - failureCount;
 
@@ -1052,11 +989,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         panel.add(new JLabel("AWS Authentication Method:"), gbc);
 
         gbc.gridy = 1;
-        JComboBox<String> authMethodCombo = new JComboBox<>(new String[]{
-            "Default Credentials (Environment/Config)",
-            "AWS Profile",
-            "Access Key & Secret"
-        });
+        JComboBox<AwsLogin.Method> authMethodCombo = new JComboBox<>(AwsLogin.Method.values());
         panel.add(authMethodCombo, gbc);
 
         // Profile name
@@ -1120,13 +1053,13 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Auth method change handler
         authMethodCombo.addActionListener(e -> {
-            int selected = authMethodCombo.getSelectedIndex();
-            profileLabel.setEnabled(selected == 1);
-            profileField.setEnabled(selected == 1);
-            accessKeyLabel.setEnabled(selected == 2);
-            accessKeyField.setEnabled(selected == 2);
-            secretKeyLabel.setEnabled(selected == 2);
-            secretKeyField.setEnabled(selected == 2);
+            var selected = (AwsLogin.Method) authMethodCombo.getSelectedItem();
+            profileLabel.setEnabled(selected == AwsLogin.Method.PROFILE);
+            profileField.setEnabled(selected == AwsLogin.Method.PROFILE);
+            accessKeyLabel.setEnabled(selected == AwsLogin.Method.ACCESS_KEY);
+            accessKeyField.setEnabled(selected == AwsLogin.Method.ACCESS_KEY);
+            secretKeyLabel.setEnabled(selected == AwsLogin.Method.ACCESS_KEY);
+            secretKeyField.setEnabled(selected == AwsLogin.Method.ACCESS_KEY);
         });
 
         // Test connection button
@@ -1136,20 +1069,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
         gbc.anchor = GridBagConstraints.CENTER;
         JButton connectButton = new JButton("Test Connection to AWS");
         connectButton.addActionListener(e -> {
-            gatewayAdmin.disable();
-            allowMcp.setSelected(false);
-            allowMcp.setEnabled(false);
-            awsManager = null;
-            AwsIpRotatorManager candidate = new AwsIpRotatorManager();
-            boolean success = false;
-            int authMethod = authMethodCombo.getSelectedIndex();
             String region = (String) regionCombo.getSelectedItem();
-
-            switch (authMethod) {
-                case 0: // Default
-                    success = candidate.initializeWithDefaultCredentials(region);
-                    break;
-                case 1: // Profile
+            AwsLogin login;
+            switch ((AwsLogin.Method) authMethodCombo.getSelectedItem()) {
+                case PROFILE -> {
                     String profile = profileField.getText().trim();
                     if (profile.isEmpty()) {
                         JOptionPane.showMessageDialog(mainPanel,
@@ -1158,9 +1081,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             JOptionPane.ERROR_MESSAGE);
                         return;
                     }
-                    success = candidate.initializeWithProfile(profile, region);
-                    break;
-                case 2: // Keys
+                    login = AwsLogin.profile(profile, region);
+                }
+                case ACCESS_KEY -> {
                     String accessKey = accessKeyField.getText().trim();
                     String secretKey = new String(secretKeyField.getPassword()).trim();
                     if (accessKey.isEmpty() || secretKey.isEmpty()) {
@@ -1170,25 +1093,32 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             JOptionPane.ERROR_MESSAGE);
                         return;
                     }
-                    success = candidate.initializeWithCredentials(accessKey, secretKey, region);
-                    break;
+                    login = AwsLogin.accessKey(accessKey, secretKey, region);
+                }
+                default -> login = AwsLogin.defaultCredentials(region);
             }
 
-            if (success) {
-                awsManager = candidate;
-                allowMcp.setEnabled(bridgeRegistered && !unloaded);
-                logging.logToOutput("Successfully connected to AWS in region: " + region);
+            gatewayAdmin.disable();
+            allowMcp.setSelected(false);
+            allowMcp.setEnabled(false);
+            awsManager = null;
+            try {
+                // Saves the login in the project when it connects; a failed test leaves the saved one.
+                awsManager = session.test(login);
+            } catch (Exception failure) {
+                logging.logToError("Failed to connect to AWS: " + failure.getMessage());
                 JOptionPane.showMessageDialog(mainPanel,
-                    "Successfully connected to AWS!",
-                    "Success",
-                    JOptionPane.INFORMATION_MESSAGE);
-            } else {
-                logging.logToError("Failed to connect to AWS: " + candidate.getLastError());
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Failed to connect: " + candidate.getLastError(),
+                    "Failed to connect: " + failure.getMessage(),
                     "Error",
                     JOptionPane.ERROR_MESSAGE);
+                return;
             }
+            allowMcp.setEnabled(bridgeRegistered && !unloaded);
+            logging.logToOutput("Successfully connected to AWS in region: " + region);
+            JOptionPane.showMessageDialog(mainPanel,
+                "Successfully connected to AWS!",
+                "Success",
+                JOptionPane.INFORMATION_MESSAGE);
         });
         panel.add(connectButton, gbc);
 
@@ -1196,10 +1126,21 @@ public class AwsIpRotatorExtension implements BurpExtension {
         allowMcp = new JCheckBox("Allow MCP gateway inventory, creation and cleanup");
         allowMcp.setEnabled(false);
         allowMcp.addActionListener(e -> {
+            settings.saveGatewayAdministration(allowMcp.isSelected());
             if (allowMcp.isSelected() && awsManager != null && !unloaded) enableGatewayAdministration(awsManager);
             else gatewayAdmin.disable();
         });
         panel.add(allowMcp, gbc);
+
+        // The login this project saved fills the tab, and connects in the background; the box above comes on once it has.
+        AwsLogin saved = session.reopen(this::useSavedConnection);
+        if (saved != null) {
+            authMethodCombo.setSelectedItem(saved.method());
+            if (saved.profile() != null) profileField.setText(saved.profile());
+            if (saved.accessKey() != null) accessKeyField.setText(saved.accessKey());
+            if (saved.secretKey() != null) secretKeyField.setText(saved.secretKey());
+            regionCombo.setSelectedItem(saved.region());
+        }
 
         // Instructions
         gbc.gridy = 8;
@@ -1221,7 +1162,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
             "2. Select your AWS region (used for connection testing only)\n" +
             "   Note: The extension queries ALL regions when listing/managing gateways\n\n" +
             "3. Click 'Test Connection to AWS' to verify your credentials\n" +
-            "   Note: Credentials are not stored, only tested\n\n" +
+            "   Note: Once a test connects, the Burp project saves these settings, the secret key in plain text,\n" +
+            "   and connects with them again when the project opens. Sharing the project file shares the key.\n\n" +
             "4. Go to the 'AWS Gateways' tab to manage AWS IP Rotator gateways\n" +
             "   - 'Refresh List' shows gateways from ALL AWS regions\n" +
             "   - 'Create Gateway' lets you create in single or multiple regions\n\n" +
@@ -1272,6 +1214,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 gateway.region,
                                 gateway.createdDate.toString()
                             });
+                            mappingUpdates.targetRead(new GatewayCleanup.Resource(gateway.region, gateway.apiId),
+                                    gateway.targetUrl);
                         }
                     }));
             }
@@ -1302,12 +1246,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
         if (deleteButton != null) deleteButton.setEnabled(enabled);
     }
 
-    /** Remove the table row for the given API id, if present. Must be called on the EDT. */
-    private void removeGatewayRow(String apiId) { removeGatewayRow(null, apiId); }
-
-    private void removeGatewayRow(String region, String apiId) {
+    /** Remove the table row of the REST API, if present. Must be called on the EDT. */
+    private void removeGatewayRow(GatewayCleanup.Resource api) {
         for (int row = 0; row < gatewaysTableModel.getRowCount(); row++) {
-            if (apiId.equals(gatewaysTableModel.getValueAt(row, 0)) && (region == null || region.equals(gatewaysTableModel.getValueAt(row, 4)))) {
+            if (api.id().equals(gatewaysTableModel.getValueAt(row, 0))
+                    && (api.region() == null || api.region().equals(gatewaysTableModel.getValueAt(row, 4)))) {
                 gatewaysTableModel.removeRow(row);
                 break;
             }
@@ -1328,11 +1271,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         var manager = awsManager;
         // Show custom dialog for gateway creation
-        GatewayCreationDialog dialog = new GatewayCreationDialog(mainPanel);
+        GatewayCreationDialog dialog = new GatewayCreationDialog(mainPanel, settings.choices(GatewayChoices.Dialog.CREATE_GATEWAY));
         dialog.setVisible(true);
 
         if (dialog.isConfirmed()) {
-            String targetUrl = dialog.getTargetUrl().trim();
+            String enteredUrl = dialog.getTargetUrl().trim();
             String stageName = dialog.getStageName();
             List<String> selectedRegions = dialog.getSelectedRegions();
 
@@ -1344,7 +1287,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 return;
             }
 
-            if (!acceptTargetUrl(targetUrl)) return;
+            Target target = acceptTargetUrl(enteredUrl);
+            if (target == null) return;
+            // Each gateway is made for the whole host
+            Target host = target.withoutPath();
+            String targetUrl = host.url();
+            String dropped = droppedPath(target);
+            if (dropped != null) logging.logToOutput("Create Gateway: " + dropped);
+            settings.saveChoices(GatewayChoices.Dialog.CREATE_GATEWAY, dialog.choices());
 
             logging.logToOutput("Creating gateways in " + selectedRegions.size() + " region(s) (parallel execution)...");
 
@@ -1365,7 +1315,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             try {
                                 logging.logToOutput("Creating AWS IP Rotator gateway for: " + targetUrl + " in region: " + region + " with stage: " + stageName);
 
-                                AwsIpRotatorManager.AwsIpRotatorGateway gateway = manager.createGatewayInRegion(targetUrl, region, stageName);
+                                AwsIpRotatorManager.AwsIpRotatorGateway gateway = manager.createGatewayInRegion(host, region, stageName);
 
                                 if (gateway != null) {
                                     successGateways.add(gateway);
@@ -1436,7 +1386,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                         JOptionPane.showMessageDialog(mainPanel,
                             String.format("Gateway creation complete:\n\n%s\nSuccess: %d | Failed: %d",
-                                resultMessage.toString(), successCount, failureCount),
+                                resultMessage.toString(), successCount, failureCount) + (dropped == null ? "" : "\n\n" + dropped),
                             title,
                             messageType);
 
@@ -1457,35 +1407,82 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
-     * Custom dialog for gateway creation with region selection
+     * A modal dialog that creates gateways: a stage name, and one region or several. Each subclass lays out the fields;
+     * this class reads them back and opens them as they were last used.
      */
-    private static class GatewayCreationDialog extends JDialog {
-        private JTextField urlField;
-        private JTextField stageNameField;
-        private JCheckBox multiRegionCheckbox;
-        private JComboBox<String> singleRegionCombo;
-        private JPanel regionSelectionPanel;
-        private Map<String, JCheckBox> regionCheckboxes;
-        private boolean confirmed = false;
-
+    private abstract static class GatewayChoicesDialog extends JDialog {
         // Common AWS regions
-        private static final String[] COMMON_REGIONS = {
+        static final String[] COMMON_REGIONS = {
             "us-east-1", "us-east-2", "us-west-1", "us-west-2",
             "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1",
             "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-southeast-1", "ap-southeast-2",
             "ca-central-1", "sa-east-1"
         };
 
-        public GatewayCreationDialog(JPanel parent) {
-            super(SwingUtilities.getWindowAncestor(parent), "Create AWS IP Rotator Gateway", Dialog.ModalityType.APPLICATION_MODAL);
+        JTextField stageNameField;
+        JCheckBox multiRegionCheckbox;
+        JComboBox<String> singleRegionCombo;
+        final Map<String, JCheckBox> regionCheckboxes = new HashMap<>();
 
-            regionCheckboxes = new HashMap<>();
-            initComponents();
+        GatewayChoicesDialog(JPanel parent, String title) {
+            super(SwingUtilities.getWindowAncestor(parent), title, Dialog.ModalityType.APPLICATION_MODAL);
+        }
+
+        /**
+         * Opens in multi-region mode when last was: the box ticked, the one-region combo hidden and multiRegionOnly, the
+         * region checkboxes and their Select All, shown.
+         */
+        void openAs(GatewayChoices last, JComponent... multiRegionOnly) {
+            if (!last.multiRegion()) return;
+            multiRegionCheckbox.setSelected(true);
+            singleRegionCombo.setVisible(false);
+            for (JComponent c : multiRegionOnly) c.setVisible(true);
+        }
+
+        public String getStageName() {
+            return stageNameField.getText().trim();
+        }
+
+        public List<String> getSelectedRegions() {
+            List<String> regions = new ArrayList<>();
+            if (multiRegionCheckbox.isSelected()) {
+                for (Map.Entry<String, JCheckBox> entry : regionCheckboxes.entrySet()) {
+                    if (entry.getValue().isSelected()) {
+                        regions.add(entry.getKey());
+                    }
+                }
+            } else {
+                regions.add((String) singleRegionCombo.getSelectedItem());
+            }
+            return regions;
+        }
+
+        /** What the dialog opens with next time; the ticked regions are kept in single-region mode too. */
+        GatewayChoices choices() {
+            List<String> ticked = new ArrayList<>();
+            for (String region : COMMON_REGIONS) if (regionCheckboxes.get(region).isSelected()) ticked.add(region);
+            return new GatewayChoices(getStageName(), multiRegionCheckbox.isSelected(),
+                    (String) singleRegionCombo.getSelectedItem(), ticked);
+        }
+    }
+
+    /**
+     * Custom dialog for gateway creation with region selection
+     */
+    private static class GatewayCreationDialog extends GatewayChoicesDialog {
+        private JTextField urlField;
+        private JPanel regionSelectionPanel;
+        private boolean confirmed = false;
+
+        public GatewayCreationDialog(JPanel parent, GatewayChoices last) {
+            super(parent, "Create AWS IP Rotator Gateway");
+
+            initComponents(last);
             pack();
             setLocationRelativeTo(parent);
         }
 
-        private void initComponents() {
+        private void initComponents(GatewayChoices last) {
             setLayout(new BorderLayout(10, 10));
 
             JPanel contentPanel = new JPanel(new GridBagLayout());
@@ -1506,7 +1503,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             gbc.gridx = 0; gbc.gridy = 1; gbc.gridwidth = 1;
             contentPanel.add(new JLabel("Stage Name:"), gbc);
 
-            stageNameField = new JTextField("v1", 20);
+            stageNameField = new JTextField(last.stage(), 20);
             stageNameField.setToolTipText("AWS API Gateway stage name (e.g., v1, v2, release, alpha)");
             gbc.gridx = 1; gbc.gridy = 1; gbc.gridwidth = 2;
             contentPanel.add(stageNameField, gbc);
@@ -1521,7 +1518,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             contentPanel.add(new JLabel("Region:"), gbc);
 
             singleRegionCombo = new JComboBox<>(COMMON_REGIONS);
-            singleRegionCombo.setSelectedItem("us-east-1");
+            singleRegionCombo.setSelectedItem(last.region());
             gbc.gridx = 1; gbc.gridy = 3; gbc.gridwidth = 2;
             contentPanel.add(singleRegionCombo, gbc);
 
@@ -1530,7 +1527,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             regionSelectionPanel.setBorder(BorderFactory.createTitledBorder("Select Regions"));
 
             for (String region : COMMON_REGIONS) {
-                JCheckBox cb = new JCheckBox(region);
+                JCheckBox cb = new JCheckBox(region, last.regions().contains(region));
                 regionCheckboxes.put(region, cb);
                 regionSelectionPanel.add(cb);
             }
@@ -1567,6 +1564,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 scrollPane.setVisible(multiRegion);
                 pack();
             });
+            openAs(last, selectAllCheckbox, scrollPane);
 
             add(contentPanel, BorderLayout.CENTER);
 
@@ -1621,61 +1619,30 @@ public class AwsIpRotatorExtension implements BurpExtension {
         public String getTargetUrl() {
             return urlField.getText();
         }
-
-        public String getStageName() {
-            return stageNameField.getText().trim();
-        }
-
-        public List<String> getSelectedRegions() {
-            List<String> regions = new ArrayList<>();
-            if (multiRegionCheckbox.isSelected()) {
-                // Get all checked regions
-                for (Map.Entry<String, JCheckBox> entry : regionCheckboxes.entrySet()) {
-                    if (entry.getValue().isSelected()) {
-                        regions.add(entry.getKey());
-                    }
-                }
-            } else {
-                // Get single selected region
-                regions.add((String) singleRegionCombo.getSelectedItem());
-            }
-            return regions;
-        }
     }
 
     /**
      * Modal dialog for mass gateway setup from context menu
      */
-    private static class MassGatewaySetupDialog extends JDialog {
+    private static class MassGatewaySetupDialog extends GatewayChoicesDialog {
         private boolean confirmed = false;
-        private JTextField stageNameField;
-        private JCheckBox multiRegionCheckbox;
-        private JComboBox<String> singleRegionCombo;
         private JPanel regionSelectionPanel;
-        private Map<String, JCheckBox> regionCheckboxes;
         private DefaultTableModel hostTableModel;
-        private List<HostInfo> allHosts;
+        private List<MassSetupHosts.Host> allHosts;
         private Set<String> existingDomains;
 
-        private static final String[] COMMON_REGIONS = {
-            "us-east-1", "us-east-2", "us-west-1", "us-west-2",
-            "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1",
-            "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-southeast-1", "ap-southeast-2",
-            "ca-central-1", "sa-east-1"
-        };
-
-        public MassGatewaySetupDialog(JPanel parent, List<HostInfo> hosts, Set<String> existingDomains) {
-            super(SwingUtilities.getWindowAncestor(parent), "Mass Gateway Setup", Dialog.ModalityType.APPLICATION_MODAL);
+        public MassGatewaySetupDialog(JPanel parent, List<MassSetupHosts.Host> hosts, Set<String> existingDomains,
+                                      GatewayChoices last) {
+            super(parent, "Mass Gateway Setup");
             this.allHosts = hosts;
             this.existingDomains = existingDomains;
-            this.regionCheckboxes = new HashMap<>();
-            initComponents();
+            initComponents(last);
             pack();
             setMinimumSize(new Dimension(640, 520));
             setLocationRelativeTo(parent);
         }
 
-        private void initComponents() {
+        private void initComponents(GatewayChoices last) {
             setLayout(new BorderLayout(10, 10));
 
             JPanel contentPanel = new JPanel(new BorderLayout(10, 10));
@@ -1699,11 +1666,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 }
             };
 
-            for (HostInfo host : allHosts) {
-                boolean alreadyConfigured = existingDomains.contains(host.domain.toLowerCase());
+            for (MassSetupHosts.Host host : allHosts) {
+                boolean alreadyConfigured = existingDomains.contains(host.domain());
                 hostTableModel.addRow(new Object[]{
                     !alreadyConfigured,  // pre-checked for new, unchecked for existing
-                    host.domain,
+                    host.domain(),
                     alreadyConfigured ? "Already configured" : "New"
                 });
             }
@@ -1754,7 +1721,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             gbc.gridx = 0; gbc.gridy = 0; gbc.gridwidth = 1;
             settingsPanel.add(new JLabel("Stage Name:"), gbc);
 
-            stageNameField = new JTextField("v1", 20);
+            stageNameField = new JTextField(last.stage(), 20);
             stageNameField.setToolTipText("AWS API Gateway stage name (e.g., v1, v2, release, alpha)");
             gbc.gridx = 1; gbc.gridy = 0; gbc.gridwidth = 2;
             settingsPanel.add(stageNameField, gbc);
@@ -1769,7 +1736,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             settingsPanel.add(new JLabel("Region:"), gbc);
 
             singleRegionCombo = new JComboBox<>(COMMON_REGIONS);
-            singleRegionCombo.setSelectedItem("us-east-1");
+            singleRegionCombo.setSelectedItem(last.region());
             gbc.gridx = 1; gbc.gridy = 2; gbc.gridwidth = 2;
             settingsPanel.add(singleRegionCombo, gbc);
 
@@ -1778,7 +1745,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             regionSelectionPanel.setBorder(BorderFactory.createTitledBorder("Select Regions"));
 
             for (String region : COMMON_REGIONS) {
-                JCheckBox cb = new JCheckBox(region);
+                JCheckBox cb = new JCheckBox(region, last.regions().contains(region));
                 regionCheckboxes.put(region, cb);
                 regionSelectionPanel.add(cb);
             }
@@ -1812,6 +1779,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 revalidate();
                 repaint();
             });
+            openAs(last, selectAllRegions, regionScrollPane);
 
             // Draggable vertical split: domains on top, settings/regions below. Lets the user
             // expand the domains list (it was previously capped and unresizable).
@@ -1874,12 +1842,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
             return confirmed;
         }
 
-        public String getStageName() {
-            return stageNameField.getText().trim();
-        }
-
-        public List<HostInfo> getSelectedHosts() {
-            List<HostInfo> selected = new ArrayList<>();
+        public List<MassSetupHosts.Host> getSelectedHosts() {
+            List<MassSetupHosts.Host> selected = new ArrayList<>();
             for (int i = 0; i < hostTableModel.getRowCount(); i++) {
                 Boolean checked = (Boolean) hostTableModel.getValueAt(i, 0);
                 if (checked != null && checked) {
@@ -1888,111 +1852,67 @@ public class AwsIpRotatorExtension implements BurpExtension {
             }
             return selected;
         }
-
-        public List<String> getSelectedRegions() {
-            List<String> regions = new ArrayList<>();
-            if (multiRegionCheckbox.isSelected()) {
-                for (Map.Entry<String, JCheckBox> entry : regionCheckboxes.entrySet()) {
-                    if (entry.getValue().isSelected()) {
-                        regions.add(entry.getKey());
-                    }
-                }
-            } else {
-                regions.add((String) singleRegionCombo.getSelectedItem());
-            }
-            return regions;
-        }
     }
 
     /**
-     * Use selected gateway for domain mapping
+     * Adds a listed gateway to the mapping of its target's host, through the store's check on its target. The caller
+     * saves the mappings.
+     *
+     * @throws IllegalArgumentException saying why the gateway was not added: its target is no HTTP(S) URL, or it was
+     *         made for a path of its host
      */
     private void useGatewayForMapping(String targetUrl, String proxyUrl) {
+        proxyUrl = GatewayConfig.mappingUrl(proxyUrl);
+        Target target;
         try {
-            URL url = new URL(targetUrl);
-            String domain = url.getHost();
+            target = Target.parseBackend(targetUrl);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(proxyUrl + ": its target " + targetUrl + " is no HTTP(S) URL a mapping can name.");
+        }
+        String domain = target.host();
+        String region = extractRegionFromUrl(proxyUrl);
 
-            proxyUrl = GatewayConfig.mappingUrl(proxyUrl);
-
-            // Extract region from proxy URL
-            String region = extractRegionFromUrl(proxyUrl);
-
-            // Check if domain already exists
-            DomainConfig dc = config.domainConfigs.get(domain);
-            boolean isNewDomain = (dc == null);
-
-            if (dc == null) {
-                dc = new DomainConfig(domain);
-                config.domainConfigs.put(domain, dc);
-            }
-
-            // Add gateway to domain
-            GatewayConfig gateway = new GatewayConfig(proxyUrl, region);
-            dc.addGateway(gateway);
-
-            // Update or add to table
-            if (isNewDomain) {
-                mappingsTableModel.addMapping(dc);
-                logging.logToOutput("Created domain " + domain + " and added gateway: " + proxyUrl + " (" + region + ")");
-            } else {
-                // Find and update existing row
-                for (int i = 0; i < mappingsTableModel.getRowCount(); i++) {
-                    if (domain.equals(mappingsTableModel.getValueAt(i, 0))) {
-                        mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
-                        break;
-                    }
-                }
-                logging.logToOutput("Added gateway to existing domain " + domain + ": " + proxyUrl + " (" + region + ")");
-            }
-
-            saveDomainMappings();
-        } catch (Exception ex) {
-            JOptionPane.showMessageDialog(mainPanel,
-                "Failed to add gateway: " + ex.getMessage(),
-                "Error",
-                JOptionPane.ERROR_MESSAGE);
+        // The host's mapping, whatever case the target URL writes the host in
+        boolean isNewDomain = config.mappings.find(domain) == null;
+        config.mappings.addGateway(domain, new GatewayConfig(proxyUrl, region), target);
+        DomainConfig dc = config.mappings.find(domain);
+        mappingsTableModel.show(dc);
+        if (isNewDomain) {
+            logging.logToOutput("Created domain " + dc.getDomain() + " and added gateway: " + proxyUrl + " (" + region + ")");
+        } else {
+            logging.logToOutput("Added gateway to existing domain " + dc.getDomain() + ": " + proxyUrl + " (" + region + ")");
         }
     }
 
     /**
      * Add domains from a list of HttpRequestResponse items (used by context menu).
-     * Extracts unique hosts, detects protocol/port, and launches mass gateway setup.
+     * Reads each request's host into a target as the Create Gateway dialog would ({@link MassSetupHosts}), and launches
+     * mass gateway setup for the hosts it accepts. A host it refuses is logged, and named with the reason in the summary.
      */
     private void createGatewaysFromRequestResponses(List<HttpRequestResponse> items) {
-        // Extract unique hosts with protocol and port info
-        // Key: lowercase host, Value: HostInfo with best target URL
-        Map<String, HostInfo> hostMap = new LinkedHashMap<>();
-
+        List<HttpService> services = new ArrayList<>();
         for (HttpRequestResponse item : items) {
             try {
-                if (item == null || item.request() == null || item.request().httpService() == null) {
-                    continue;
-                }
-                HttpService service = item.request().httpService();
-                String host = service.host().toLowerCase();
-                if (host.isEmpty()) continue;
-
-                boolean isSecure = service.secure();
-                int port = service.port();
-
-                // Build target URL: prefer HTTPS if seen in any request
-                HostInfo existing = hostMap.get(host);
-                if (existing == null || isSecure) {
-                    String scheme = isSecure ? "https" : "http";
-                    boolean nonStandardPort = (isSecure && port != 443) || (!isSecure && port != 80);
-                    String targetUrl = scheme + "://" + host + (nonStandardPort ? ":" + port : "");
-                    hostMap.put(host, new HostInfo(host, targetUrl));
-                }
+                if (item == null || item.request() == null) continue;
+                services.add(item.request().httpService());
             } catch (Exception e) {
                 logging.logToError("Failed to extract host from request: " + e.getMessage());
             }
         }
+        MassSetupHosts setup = MassSetupHosts.of(services);
+        for (MassSetupHosts.Skipped skipped : setup.skipped()) {
+            logging.logToError("Mass setup skipped " + skipped.host() + ": " + skipped.reason());
+        }
 
-        if (hostMap.isEmpty()) {
+        if (setup.hosts().isEmpty()) {
+            StringBuilder message = new StringBuilder(setup.skipped().isEmpty()
+                ? "No domains found in the selected items."
+                : "No host of the selected items can have a gateway made for it.");
+            appendSkipped(message, setup.skipped());
             JOptionPane.showMessageDialog(mainPanel,
-                "No domains found in the selected items.",
+                message.toString(),
                 "Send to AWS IP Rotator",
-                JOptionPane.INFORMATION_MESSAGE);
+                setup.skipped().isEmpty() ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
             return;
         }
 
@@ -2008,22 +1928,29 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Build set of already-configured domains (lowercase)
         Set<String> existingDomains = new LinkedHashSet<>();
-        for (String domain : config.domainConfigs.keySet()) {
-            existingDomains.add(domain.toLowerCase());
+        for (DomainConfig mapping : config.mappings.all()) {
+            existingDomains.add(mapping.getDomain());
         }
 
-        List<HostInfo> allHosts = new ArrayList<>(hostMap.values());
-
         // Show mass gateway setup dialog
-        MassGatewaySetupDialog dialog = new MassGatewaySetupDialog(mainPanel, allHosts, existingDomains);
+        MassGatewaySetupDialog dialog = new MassGatewaySetupDialog(mainPanel, setup.hosts(), existingDomains,
+                settings.choices(GatewayChoices.Dialog.MASS_SETUP));
         dialog.setVisible(true);
 
         if (dialog.isConfirmed()) {
-            List<HostInfo> selectedHosts = dialog.getSelectedHosts();
+            List<MassSetupHosts.Host> selectedHosts = dialog.getSelectedHosts();
             String stageName = dialog.getStageName();
             List<String> selectedRegions = dialog.getSelectedRegions();
-            executeMassGatewaySetup(selectedHosts, stageName, selectedRegions);
+            settings.saveChoices(GatewayChoices.Dialog.MASS_SETUP, dialog.choices());
+            executeMassGatewaySetup(selectedHosts, setup.skipped(), stageName, selectedRegions);
         }
+    }
+
+    /** Names each host mass setup skipped, with the reason, after the rest of a message. */
+    private static void appendSkipped(StringBuilder message, List<MassSetupHosts.Skipped> skipped) {
+        if (skipped.isEmpty()) return;
+        message.append("\n\nSkipped, no gateway made:");
+        for (MassSetupHosts.Skipped host : skipped) message.append("\n- ").append(host.host()).append(": ").append(host.reason());
     }
 
     /**
@@ -2057,8 +1984,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Build set of already-configured domains (lowercase) for case-insensitive check
         Set<String> existingLower = new LinkedHashSet<>();
-        for (String domain : config.domainConfigs.keySet()) {
-            existingLower.add(domain.toLowerCase());
+        for (DomainConfig mapping : config.mappings.all()) {
+            existingLower.add(mapping.getDomain());
         }
 
         List<String> added = new ArrayList<>();
@@ -2068,9 +1995,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             if (existingLower.contains(host)) {
                 skipped.add(host);
             } else {
-                DomainConfig dc = new DomainConfig(host);
-                config.domainConfigs.put(host, dc);
-                mappingsTableModel.addMapping(dc);
+                mappingsTableModel.show(config.mappings.ensure(host));
                 existingLower.add(host);
                 added.add(host);
                 logging.logToOutput("Added domain mapping: " + host);
@@ -2105,7 +2030,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
     /**
      * Execute mass gateway setup: create gateways for multiple hosts across multiple regions
      */
-    private void executeMassGatewaySetup(List<HostInfo> selectedHosts, String stageName, List<String> selectedRegions) {
+    private void executeMassGatewaySetup(List<MassSetupHosts.Host> selectedHosts, List<MassSetupHosts.Skipped> skippedHosts,
+                                         String stageName, List<String> selectedRegions) {
         int totalOps = selectedHosts.size() * selectedRegions.size();
         logging.logToOutput("Starting mass gateway setup: " + selectedHosts.size() + " host(s) x " +
             selectedRegions.size() + " region(s) = " + totalOps + " gateway(s)...");
@@ -2145,39 +2071,39 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>> successByHost = Collections.synchronizedMap(new LinkedHashMap<>());
                 Map<String, List<String>> failuresByHost = Collections.synchronizedMap(new LinkedHashMap<>());
 
-                for (HostInfo host : selectedHosts) {
-                    successByHost.put(host.domain, Collections.synchronizedList(new ArrayList<>()));
-                    failuresByHost.put(host.domain, Collections.synchronizedList(new ArrayList<>()));
+                for (MassSetupHosts.Host host : selectedHosts) {
+                    successByHost.put(host.domain(), Collections.synchronizedList(new ArrayList<>()));
+                    failuresByHost.put(host.domain(), Collections.synchronizedList(new ArrayList<>()));
                 }
 
                 ExecutorService executor = Executors.newFixedThreadPool(Math.min(totalOps, 10));
                 List<CompletableFuture<Void>> futures = new ArrayList<>();
 
-                for (HostInfo host : selectedHosts) {
+                for (MassSetupHosts.Host host : selectedHosts) {
                     for (String region : selectedRegions) {
                         CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
                             if (cancelled.get()) {
-                                failuresByHost.get(host.domain).add(region + ": Cancelled");
+                                failuresByHost.get(host.domain()).add(region + ": Cancelled");
                                 int done = completedOps.incrementAndGet();
                                 publish(done + " / " + totalOps + " (cancelled)");
                                 return;
                             }
                             try {
-                                publish("Creating gateway " + completedOps.get() + "/" + totalOps + ": " + host.domain + " in " + region + "...");
-                                logging.logToOutput("Creating gateway for " + host.domain + " in " + region + "...");
+                                publish("Creating gateway " + completedOps.get() + "/" + totalOps + ": " + host.domain() + " in " + region + "...");
+                                logging.logToOutput("Creating gateway for " + host.domain() + " in " + region + "...");
                                 AwsIpRotatorManager.AwsIpRotatorGateway gateway =
-                                    awsManager.createGatewayInRegion(host.targetUrl, region, stageName);
+                                    awsManager.createGatewayInRegion(host.target(), region, stageName);
 
                                 if (gateway != null) {
-                                    successByHost.get(host.domain).add(gateway);
-                                    logging.logToOutput("Created gateway for " + host.domain + " in " + region + ": " + gateway.apiId);
+                                    successByHost.get(host.domain()).add(gateway);
+                                    logging.logToOutput("Created gateway for " + host.domain() + " in " + region + ": " + gateway.apiId);
                                 } else {
-                                    failuresByHost.get(host.domain).add(region + ": " + awsManager.getLastError());
-                                    logging.logToError("Failed to create gateway for " + host.domain + " in " + region);
+                                    failuresByHost.get(host.domain()).add(region + ": " + awsManager.getLastError());
+                                    logging.logToError("Failed to create gateway for " + host.domain() + " in " + region);
                                 }
                             } catch (Exception e) {
-                                failuresByHost.get(host.domain).add(region + ": " + e.getMessage());
-                                logging.logToError("Exception creating gateway for " + host.domain + " in " + region + ": " + e.getMessage());
+                                failuresByHost.get(host.domain()).add(region + ": " + e.getMessage());
+                                logging.logToError("Exception creating gateway for " + host.domain() + " in " + region + ": " + e.getMessage());
                             }
                             int done = completedOps.incrementAndGet();
                             publish(done + " / " + totalOps);
@@ -2224,33 +2150,33 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     int totalCreated = 0;
                     int totalFailed = 0;
                     int domainsWithGateways = 0;
+                    // Why each created gateway the mapping store refused was left out of its mapping
+                    List<String> notMapped = new ArrayList<>();
 
                     // Process results: create/update domain configs and UI tables
-                    for (HostInfo host : selectedHosts) {
-                        List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways = successByHost.get(host.domain);
+                    for (MassSetupHosts.Host host : selectedHosts) {
+                        List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways = successByHost.get(host.domain());
                         if (gateways == null || gateways.isEmpty()) {
-                            totalFailed += failuresByHost.getOrDefault(host.domain, Collections.emptyList()).size();
+                            totalFailed += failuresByHost.getOrDefault(host.domain(), Collections.emptyList()).size();
                             continue;
                         }
 
                         domainsWithGateways++;
                         totalCreated += gateways.size();
-                        totalFailed += failuresByHost.getOrDefault(host.domain, Collections.emptyList()).size();
+                        totalFailed += failuresByHost.getOrDefault(host.domain(), Collections.emptyList()).size();
 
-                        // Get or create DomainConfig
-                        DomainConfig dc = config.domainConfigs.get(host.domain);
-                        boolean isNewDomain = (dc == null);
-                        if (dc == null) {
-                            dc = new DomainConfig(host.domain);
-                            config.domainConfigs.put(host.domain, dc);
-                        }
-
+                        // Get or create the host's mapping
+                        DomainConfig dc = config.mappings.ensure(host.domain());
                         // Add each gateway to domain config
                         for (AwsIpRotatorManager.AwsIpRotatorGateway gw : gateways) {
                             String proxyUrl = GatewayConfig.mappingUrl(gw.proxyUrl);
                             String region = extractRegionFromUrl(proxyUrl);
-                            GatewayConfig gc = new GatewayConfig(proxyUrl, region);
-                            dc.addGateway(gc);
+                            try {
+                                config.mappings.addGateway(host.domain(), new GatewayConfig(proxyUrl, region), host.target());
+                            } catch (IllegalArgumentException e) {
+                                notMapped.add(host.domain() + ": " + e.getMessage());
+                                logging.logToError("Mass setup left a gateway out of mapping " + host.domain() + ": " + e.getMessage());
+                            }
 
                             // Add to AWS Gateways table
                             gatewaysTableModel.addRow(new Object[]{
@@ -2260,25 +2186,16 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         }
 
                         // Update or add to Domain Mappings table
-                        if (isNewDomain) {
-                            mappingsTableModel.addMapping(dc);
-                        } else {
-                            for (int i = 0; i < mappingsTableModel.getRowCount(); i++) {
-                                if (host.domain.equals(mappingsTableModel.getValueAt(i, 0))) {
-                                    mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
-                                    break;
-                                }
-                            }
-                        }
+                        mappingsTableModel.show(dc);
                     }
 
                     saveDomainMappings();
 
                     // Build summary
                     StringBuilder summary = new StringBuilder("Mass Setup Complete:\n\n");
-                    for (HostInfo host : selectedHosts) {
-                        List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways = successByHost.get(host.domain);
-                        List<String> failures = failuresByHost.getOrDefault(host.domain, Collections.emptyList());
+                    for (MassSetupHosts.Host host : selectedHosts) {
+                        List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways = successByHost.get(host.domain());
+                        List<String> failures = failuresByHost.getOrDefault(host.domain(), Collections.emptyList());
 
                         if (gateways != null && !gateways.isEmpty()) {
                             StringBuilder regions = new StringBuilder();
@@ -2286,11 +2203,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 if (i > 0) regions.append(", ");
                                 regions.append(gateways.get(i).region);
                             }
-                            summary.append("+ ").append(host.domain).append(": ")
+                            summary.append("+ ").append(host.domain()).append(": ")
                                 .append(gateways.size()).append(" gateway(s) (").append(regions).append(")\n");
                         }
                         for (String failure : failures) {
-                            summary.append("x ").append(host.domain).append(": Failed in ").append(failure).append("\n");
+                            summary.append("x ").append(host.domain()).append(": Failed in ").append(failure).append("\n");
                         }
                     }
 
@@ -2299,12 +2216,18 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     if (totalFailed > 0) {
                         summary.append(", ").append(totalFailed).append(" failed");
                     }
+                    if (!notMapped.isEmpty()) {
+                        summary.append("\n\nCreated but not added to a domain mapping:");
+                        for (String reason : notMapped) summary.append("\n- ").append(reason);
+                    }
+                    appendSkipped(summary, skippedHosts);
                     if (cancelled.get()) {
                         summary.append("\n\n(Operation was cancelled)");
                     }
 
-                    String title = (totalFailed == 0) ? "Mass Setup Complete" : "Mass Setup Complete (with errors)";
-                    int messageType = (totalFailed == 0) ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
+                    boolean clean = totalFailed == 0 && notMapped.isEmpty() && skippedHosts.isEmpty();
+                    String title = clean ? "Mass Setup Complete" : "Mass Setup Complete (with errors)";
+                    int messageType = clean ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
                     JOptionPane.showMessageDialog(mainPanel, summary.toString(), title, messageType);
 
                     logging.logToOutput("Mass gateway setup complete: " + totalCreated + " created, " + totalFailed + " failed");
@@ -2329,15 +2252,20 @@ public class AwsIpRotatorExtension implements BurpExtension {
         worker.execute();
     }
 
-    /** Whether targetUrl is a target; when it is not, the "Invalid Target URL" dialog says why. */
-    private boolean acceptTargetUrl(String targetUrl) {
+    /** The target targetUrl names, or null when it names none; then the "Invalid Target URL" dialog says why. */
+    private Target acceptTargetUrl(String targetUrl) {
         try {
-            Target.parse(targetUrl);
-            return true;
+            return Target.parse(targetUrl);
         } catch (IllegalArgumentException e) {
             JOptionPane.showMessageDialog(mainPanel, e.getMessage(), "Invalid Target URL", JOptionPane.ERROR_MESSAGE);
-            return false;
+            return null;
         }
+    }
+
+    /** What the UI says when a gateway is made for target without the path it named. Null when target names no path. */
+    private static String droppedPath(Target target) {
+        return target.hasPath() ? "Dropped " + target.pathAndWhy() + ". The gateway points to " + target.withoutPath().url() + "."
+                : null;
     }
 
     /**
@@ -2354,9 +2282,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
             JOptionPane.PLAIN_MESSAGE);
 
         if (newTargetUrl != null && !newTargetUrl.trim().isEmpty()) {
-            final String targetUrl = newTargetUrl.trim();
-
-            if (!acceptTargetUrl(targetUrl)) return;
+            Target target = acceptTargetUrl(newTargetUrl.trim());
+            if (target == null) return;
+            // A gateway is pointed at the whole host, as one is created for it
+            final String targetUrl = target.withoutPath().url();
+            final String dropped = droppedPath(target);
+            if (dropped != null) logging.logToOutput("Update Gateway " + apiId + ": " + dropped);
 
             logging.logToOutput("Updating gateway " + apiId + " (background operation)...");
 
@@ -2376,7 +2307,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         if (success) {
                             logging.logToOutput("Updated gateway " + apiId + " to point to " + targetUrl);
                             JOptionPane.showMessageDialog(mainPanel,
-                                "Gateway updated successfully!",
+                                "Gateway updated to point to " + targetUrl + "." + (dropped == null ? "" : "\n\n" + dropped),
                                 "Success",
                                 JOptionPane.INFORMATION_MESSAGE);
                             refreshGatewayList();
@@ -2401,58 +2332,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
-     * Delete a gateway
-     */
-    private void deleteGateway(String apiId, String name) {
-        if (awsManager == null) {
-            return;
-        }
-
-        int confirm = JOptionPane.showConfirmDialog(mainPanel,
-            "Delete gateway " + name + " (" + apiId + ")?\n\n" +
-            "This will permanently delete the API Gateway from AWS.",
-            "Confirm Delete",
-            JOptionPane.YES_NO_OPTION,
-            JOptionPane.WARNING_MESSAGE);
-
-        if (confirm == JOptionPane.YES_OPTION) {
-            boolean success = awsManager.deleteGateway(apiId);
-
-            if (success) {
-                logging.logToOutput("Deleted gateway: " + apiId);
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Gateway deleted successfully!",
-                    "Success",
-                    JOptionPane.INFORMATION_MESSAGE);
-                refreshGatewayList();
-            } else {
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Failed to delete gateway: " + awsManager.getLastError(),
-                    "Error",
-                    JOptionPane.ERROR_MESSAGE);
-            }
-        }
-    }
-
-    /**
-     * Simple holder for a domain and its target URL (used by mass gateway setup)
-     */
-    private static class HostInfo {
-        final String domain;     // e.g. "api.example.com"
-        final String targetUrl;  // e.g. "https://api.example.com" or "http://api.example.com:8080"
-
-        HostInfo(String domain, String targetUrl) {
-            this.domain = domain;
-            this.targetUrl = targetUrl;
-        }
-    }
-
-    /**
      * Configuration storage class
      */
     private static class AwsIpRotatorConfig {
         volatile boolean enabled = false;
-        final Map<String, DomainConfig> domainConfigs = new java.util.concurrent.ConcurrentHashMap<>();
+        final MappingStore mappings = new MappingStore();
         volatile boolean preserveOriginalHost = false;
     }
 
@@ -2512,7 +2396,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         private final GatewayDispatcher dispatcher = new GatewayDispatcher(new GatewayDispatcher.Settings() {
             @Override public boolean enabled() { return config.enabled; }
-            @Override public Map<String, DomainConfig> mappings() { return config.domainConfigs; }
+            @Override public MappingStore mappings() { return config.mappings; }
             @Override public boolean preserveOriginalHost() { return config.preserveOriginalHost; }
         }, new GatewayDispatcher.Log() {
             @Override public void output(String message) { logging.logToOutput(message); }

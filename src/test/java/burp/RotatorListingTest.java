@@ -176,9 +176,13 @@ class RotatorListingTest {
     }
 
     @Test void gatewayNameFollowsTheCreationTemplate() {
-        assertEquals("aws_ip_rotator_a_b_example", AwsIpRotatorManager.gatewayName("https://a.b.example:8443/x/"));
-        assertEquals("aws_ip_rotator_a_b_example", AwsIpRotatorManager.gatewayName("http://a.b.example"));
-        assertEquals("aws_ip_rotator_target", AwsIpRotatorManager.gatewayName("not a url"));
+        assertEquals("aws_ip_rotator_a_b_example", Target.parse("https://a.b.example:8443/x/").gatewayName());
+        assertEquals("aws_ip_rotator_a_b_example", Target.parse("http://a.b.example").gatewayName());
+        // No gateway is named for text that is no target: creation refuses it before AWS is asked to import anything
+        for (String text : new String[]{"not a url", "https://2001:db8::1", "https://exa mple.com"}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> Target.parse(text).gatewayName(), text);
+            assertEquals("Supply one literal HTTP(S) base URL without credentials, query or fragment.", e.getMessage(), text);
+        }
     }
 
     private JsonObject rotators(String[] regions, String target) {
