@@ -173,6 +173,26 @@ class MappingStoreTest {
         assertFalse(mapping.isEnabled());
     }
 
+    @Test void aProjectGatewayWithAnotherSchemeIsSkippedWithOneLogLineAndTheRestOfItsMappingLoads() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("api.example.com", true, EAST, "file:///etc/hosts", WEST));
+        project.setChildObject("domain_1", saved("other.example", false, "ftp://gateway.example/v1"));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "other.example"), names());
+        assertEquals(List.of(EAST, WEST), urls(mappings.find("api.example.com")));
+        assertTrue(mappings.find("api.example.com").isEnabled());
+        assertEquals(List.of(), urls(mappings.find("other.example")));
+        assertEquals(List.of(
+                "Skipped a gateway of the domain mapping api.example.com: The gateway URL file:///etc/hosts has the scheme file. "
+                        + "The rotator sends rotated requests over http or https only, so a gateway URL must start with http:// or https://.",
+                "Skipped a gateway of the domain mapping other.example: The gateway URL ftp://gateway.example/v1 has the scheme ftp. "
+                        + "The rotator sends rotated requests over http or https only, so a gateway URL must start with http:// or https://."),
+                log);
+    }
+
     @Test void pausingAMappingLoadedFromRecordsInOtherCasesKeepsItPausedOnTheNextLoad() {
         var project = ProjectData.object();
         project.setChildObject("domain_0", saved("API.example.com", true, EAST));

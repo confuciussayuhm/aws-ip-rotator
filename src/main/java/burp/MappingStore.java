@@ -130,7 +130,8 @@ final class MappingStore {
      * Replaces the mappings with those the project holds. Mappings saved under hosts that differ only in case, as
      * earlier versions could save them, load as one mapping under the lowercase host: it holds the gateways of each,
      * once, it is enabled if any of them was, and it keeps the rotation strategy of the one saved first. Each such
-     * merge is logged.
+     * merge is logged. A saved gateway the store refuses (see {@link #addGateway(String, GatewayConfig, Target)}) is
+     * skipped and logged, and the rest of its mapping loads.
      */
     void load(PersistedObject project, Consumer<String> log) {
         clear();
@@ -156,7 +157,12 @@ final class MappingStore {
                 String url = gateway.getString("url");
                 String region = gateway.getString("region");
                 Integer weight = gateway.getInteger("weight");
-                if (url != null && region != null) addGateway(host, new GatewayConfig(url, region, weight != null ? weight : 100));
+                if (url == null || region == null) continue;
+                try {
+                    addGateway(host, new GatewayConfig(url, region, weight != null ? weight : 100));
+                } catch (IllegalArgumentException e) {
+                    log.accept("Skipped a gateway of the domain mapping " + mapping.getDomain() + ": " + e.getMessage());
+                }
             }
         }
         savedAs.forEach((name, spellings) -> {
