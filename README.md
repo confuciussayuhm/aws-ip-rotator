@@ -32,6 +32,7 @@ Inspired by [fireprox](https://github.com/ustayready/fireprox) by [@ustayready](
 
 **Persistence**
 - Domain mappings, gateway assignments, rotation strategies, and enable state are saved to the Burp project file and restored on load
+- One mapping per host, whatever case the host is written in (see [Configure Domain Mappings](#3-configure-domain-mappings))
 
 ## Prerequisites
 
@@ -113,9 +114,20 @@ In the **Domain Mappings** tab:
 4. Choose a **Rotation Strategy** (Round Robin / Random / Weighted Random)
 5. Check **Enable IP Rotation** (master switch) to activate routing
 
+A host has one mapping whatever case it is written in. Hosts are matched without regard to case, so `API.Example.com` and `api.example.com` name the same mapping, which is listed under the lowercase host. Adding a domain, adding a gateway (from this tab, **Use Selected** in the AWS Gateways tab, **Create Gateways**, or MCP gateway creation), pausing, removing, and routing requests all find that one mapping.
+
+Earlier versions could save one host under two spellings, as two mappings. When such a project loads, the records merge into one mapping under the lowercase host:
+
+- it holds the gateways of every record, each gateway once;
+- it is enabled if any of the records was enabled;
+- it keeps the rotation strategy of the record saved first;
+- the extension output log names the merge, for example `Merged the domain mappings API.example.com, api.example.com into api.example.com: a host has one mapping whatever its case`.
+
+The project file keeps the separate records until the mappings are next saved, which writes the one merged mapping: adding or removing a domain or gateway, changing a weight or strategy, or toggling the master switch saves them. Pausing or resuming the merged mapping before then updates every one of its records, so the next load gives the same result.
+
 In **Configured Domains**, uncheck **Enabled** to pause just that domain. Recheck it to resume without losing the gateways, weights, or strategy. The setting is saved with the Burp project. New domains and mappings from older projects start checked. The master switch overrides every row but does not change its checkbox. A paused mapping passes new requests through unchanged; it does **not** block them or cancel requests already in flight.
 
-To share these local settings with MCP, select **Allow MCP to list and change mappings** on this tab. No AWS credentials or connection are required for these two tools. `list_domain_mappings` reports the saved setting (`enabled`) and whether the master switch, mapping, and gateway count currently permit rotation (`effective`). `set_domain_mapping_state` takes one exact domain from the list and an explicit Boolean, and applies the change directly: the checkbox updates and the setting is saved with the project. Neither tool provisions gateways or turns on the master switch. With this opt-in, `test_aws_gateways` can also test every gateway of one mapping by `domain` (see step 5 of the MCP section above). This opt-in is separate from account inventory and is off when the extension loads.
+To share these local settings with MCP, select **Allow MCP to list and change mappings** on this tab. No AWS credentials or connection are required for these two tools. `list_domain_mappings` reports the saved setting (`enabled`) and whether the master switch, mapping, and gateway count currently permit rotation (`effective`). `set_domain_mapping_state` takes one domain from the list, in any case, and an explicit Boolean, and applies the change directly: the checkbox updates and the setting is saved with the project. Neither tool provisions gateways or turns on the master switch. With this opt-in, `test_aws_gateways` can also test every gateway of one mapping by `domain` (see step 5 of the MCP section above). This opt-in is separate from account inventory and is off when the extension loads.
 
 To import domains without creating gateways: right-click requests > **Send to AWS IP Rotator > Add Domain Mappings**. This creates empty domain entries you can wire up to gateways later.
 
