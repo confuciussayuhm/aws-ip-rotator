@@ -35,8 +35,8 @@ final class MappingAddition {
     static Result add(Map<String, DomainConfig> domains, String targetUrl, List<GatewayCreation.DeployedGateway> gateways,
             boolean masterEnabled) {
         String host = Target.parse(targetUrl).host();
-        var existing = DomainConfig.find(domains, host);
-        String key = existing != null ? existing.getKey() : host.toLowerCase(Locale.ROOT);
+        var currentMapping = DomainConfig.find(domains, host);
+        String key = currentMapping != null ? currentMapping.getKey() : host.toLowerCase(Locale.ROOT);
         DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
         int before = dc.getGatewayCount();
         for (GatewayCreation.DeployedGateway g : gateways) {

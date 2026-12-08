@@ -29,19 +29,19 @@ record Target(String scheme, String host, int port, String rawPath) {
         String authority = uri.getRawAuthority();
         // java.net.URI reads a host only in RFC 2396's grammar, which has no underscore, while DNS names and
         // java.net.URL allow one. Read the authority again with each underscore standing in for a letter.
-        URI server = uri.getHost() == null && authority != null && authority.indexOf('_') >= 0
+        URI readableAuthority = uri.getHost() == null && authority != null && authority.indexOf('_') >= 0
                 ? URI.create("//" + authority.replace('_', 'x')) : uri;
         if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                || server.getHost() == null || server.getRawUserInfo() != null || uri.getRawQuery() != null
-                || uri.getRawFragment() != null || server.getPort() == 0 || server.getPort() > 65535
-                || authority.endsWith(":")) {
+                || readableAuthority.getHost() == null || readableAuthority.getRawUserInfo() != null
+                || uri.getRawQuery() != null || uri.getRawFragment() != null
+                || readableAuthority.getPort() == 0 || readableAuthority.getPort() > 65535 || authority.endsWith(":")) {
             throw new IllegalArgumentException(INVALID);
         }
         // With no user info, the authority starts with the host, underscores included.
-        String host = authority.substring(0, server.getHost().length());
+        String host = authority.substring(0, readableAuthority.getHost().length());
         String protocol = scheme.toLowerCase(Locale.ROOT);
         int defaultPort = protocol.equals("https") ? 443 : 80;
-        int port = server.getPort() == -1 ? defaultPort : server.getPort();
+        int port = readableAuthority.getPort() == -1 ? defaultPort : readableAuthority.getPort();
         return new Target(protocol, host.toLowerCase(Locale.ROOT), port, uri.getRawPath());
     }
 
