@@ -33,10 +33,10 @@ final class GatewayUpdate {
     }
 
     /**
-     * Whether every stage now serves the new target; the target the gateway had before, null when it could not be read;
-     * and a sentence for the user that names the step that failed, if one did.
+     * Whether every stage now serves the new target; the target the gateway had before, null when it could not be read
+     * or AWS held a URL the target parser refuses; and a sentence for the user that names the step that failed, if one did.
      */
-    record Result(boolean updated, String previousTarget, String message) {}
+    record Result(boolean updated, Target previousTarget, String message) {}
 
     /** One HTTP proxy integration to repoint: its resource and method, the URI it has, and the one it gets. */
     private record Wiring(String resourceId, String path, String method, String previousUri, String newUri) {
@@ -61,7 +61,10 @@ final class GatewayUpdate {
         private final String where;
         private final List<Wiring> changed = new ArrayList<>();
         private final List<Stage> deployed = new ArrayList<>();
+        /** The target as AWS holds it, for the messages; null until read. */
         private String previous;
+        /** previous as the target parser reads it; null when the parser refuses it. */
+        private Target previousTarget;
 
         Run(ApiGatewayClient client, GatewayCleanup.Resource api) {
             this.client = client;
@@ -78,9 +81,10 @@ final class GatewayUpdate {
                     return new Result(false, null, where + " has no rotator proxy integration on /{proxy+} to repoint. "
                             + "Nothing was changed.");
                 }
+                previousTarget = parsed(previous);
                 stages = client.getStages(GetStagesRequest.builder().restApiId(id).build()).item();
                 if (stages.isEmpty()) {
-                    return new Result(false, previous, where + " has no stage to deploy, so no URL would serve "
+                    return new Result(false, previousTarget, where + " has no stage to deploy, so no URL would serve "
                             + target.url() + ". Nothing was changed.");
                 }
                 wirings = wirings(target);
@@ -113,9 +117,18 @@ final class GatewayUpdate {
                     return failed("deploying stage " + stage.stageName(), e);
                 }
             }
-            return new Result(true, previous, "Updated " + where + " from " + previous + " to " + target.url()
+            return new Result(true, previousTarget, "Updated " + where + " from " + previous + " to " + target.url()
                     + ", and deployed " + (stages.size() == 1 ? "stage " : "stages ")
                     + String.join(", ", stages.stream().map(Stage::stageName).toList()) + ".");
+        }
+
+        // AWS can hold a URL the rotator never makes, such as one with a query; it names no host the mappings know.
+        private static Target parsed(String backend) {
+            try {
+                return Target.parseBackend(backend);
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
         }
 
         /** The HTTP proxy integrations of the root's methods, and the /{proxy+} ANY one the AWS Gateways table reads. */
@@ -195,7 +208,7 @@ final class GatewayUpdate {
                     ? "It was put back to " + previous + ", which its stages serve as before."
                     : "Putting it back to " + previous + " failed too, while " + restoreStep + ": " + restoreError
                             + ". Its stages may not serve the target the AWS Gateways table lists for it; run Update Gateway again.";
-            return new Result(false, previous, message);
+            return new Result(false, previousTarget, message);
         }
     }
 }

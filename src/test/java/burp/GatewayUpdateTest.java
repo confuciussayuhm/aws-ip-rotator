@@ -36,6 +36,19 @@ class GatewayUpdateTest {
         assertEquals(1, api.closed);
     }
 
+    @Test void theResultGivesThePreviousTargetAsTheTargetParserReadsItAndNoneForOneItRefuses() {
+        var api = new FakeRestApi("abc123", "https://OLD.example/base", "v1");
+        var odd = new FakeRestApi("abc123", "https://old.example/?v=1", "v1");
+
+        var result = updateFinding(api, Region.US_EAST_1).update(new GatewayCleanup.Resource("us-east-1", "abc123"), NEW);
+        var refused = updateFinding(odd, Region.US_EAST_1).update(new GatewayCleanup.Resource("us-east-1", "abc123"), NEW);
+
+        assertEquals(Target.parseBackend("https://old.example/base"), result.previousTarget());
+        assertTrue(refused.updated(), refused.message());
+        assertNull(refused.previousTarget());
+        assertTrue(refused.message().contains("from https://old.example/?v=1 to https://new.example"), refused.message());
+    }
+
     @Test void oneDeploymentOfBothChangedIntegrationsGoesToEveryStage() {
         var api = new FakeRestApi("abc123", "https://old.example", "v1", "prod");
 

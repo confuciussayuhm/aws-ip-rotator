@@ -69,16 +69,13 @@ final class MappingRemoval {
      * After Update Gateway pointed api at target, a host other than the one of previousTarget, the target it had: takes
      * the API's gateways out of every mapping for a host other than target's. A mapping sends its host's requests through
      * each of its gateways, and this one now sends them to target's host. Returns one line per mapping changed, for the
-     * log; none when the host stayed the same. The caller saves and displays the mappings.
+     * log; none when the host stayed the same. A null previousTarget names no host to keep, so it counts as another host.
+     * The caller saves and displays the mappings.
      */
-    static List<String> removeFromOtherHosts(MappingStore mappings, GatewayCleanup.Resource api, String previousTarget,
+    static List<String> removeFromOtherHosts(MappingStore mappings, GatewayCleanup.Resource api, Target previousTarget,
                                              Target target) {
         String host = MappingStore.name(target.host());
-        try {
-            if (previousTarget != null && MappingStore.name(Target.parseBackend(previousTarget).host()).equals(host)) return List.of();
-        } catch (IllegalArgumentException e) {
-            // A previous target the parser refuses names no host to keep; treat it as another host.
-        }
+        if (previousTarget != null && MappingStore.name(previousTarget.host()).equals(host)) return List.of();
         List<String> log = new ArrayList<>();
         for (DomainConfig dc : mappings.all()) {
             if (MappingStore.name(dc.getDomain()).equals(host) || mappings.removeGatewaysOf(dc.getDomain(), api) == 0) continue;

@@ -27,7 +27,7 @@ class RetargetedGatewayMappingTest {
         mappings.addGateway("alias.example", new GatewayConfig(GW, "us-east-1"));
         mappings.addGateway("new.example", new GatewayConfig(GW, "us-east-1"));
 
-        updates.retargeted(API, "https://old.example", Target.parseBackend("https://new.example"));
+        updates.retargeted(API, Target.parseBackend("https://old.example"), Target.parseBackend("https://new.example"));
 
         assertEquals(List.of(OTHER_GW), urls(mappings, "old.example"));
         assertEquals(List.of(), urls(mappings, "alias.example"));
@@ -46,11 +46,22 @@ class RetargetedGatewayMappingTest {
         mappings.addGateway("old.example", new GatewayConfig(GW, "us-east-1"));
         mappings.addGateway("alias.example", new GatewayConfig(GW, "us-east-1"));
 
-        updates.retargeted(API, "https://old.example/base", Target.parseBackend("http://OLD.example:8080"));
+        updates.retargeted(API, Target.parseBackend("https://old.example/base"), Target.parseBackend("http://OLD.example:8080"));
 
         assertEquals(List.of(GW), urls(mappings, "old.example"));
         assertEquals(List.of(GW), urls(mappings, "alias.example"));
         assertEquals(List.of(), log);
+    }
+
+    @Test void aPreviousTargetNamingNoHostTheRotatorReadsCountsAsAnotherHost() {
+        mappings.addGateway("alias.example", new GatewayConfig(GW, "us-east-1"));
+        mappings.addGateway("new.example", new GatewayConfig(GW, "us-east-1"));
+
+        // Update Gateway gives no previous target when AWS held one the target parser refuses.
+        updates.retargeted(API, null, Target.parseBackend("https://new.example"));
+
+        assertEquals(List.of(), urls(mappings, "alias.example"));
+        assertEquals(List.of(GW), urls(mappings, "new.example"));
     }
 
     private static List<String> urls(MappingStore store, String host) {

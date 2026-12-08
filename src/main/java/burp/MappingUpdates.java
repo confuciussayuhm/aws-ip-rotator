@@ -57,11 +57,11 @@ final class MappingUpdates {
     }
 
     /**
-     * After Update Gateway pointed api at target, from previousTarget: when the host changed, the gateway leaves every
-     * mapping for another host, with one log line per mapping, since it would send that host's requests to target's.
-     * Returns those lines.
+     * After Update Gateway pointed api at target, from previousTarget: when the host changed, or previousTarget is null
+     * because it named no host, the gateway leaves every mapping for another host, with one log line per mapping, since
+     * it would send that host's requests to target's. Returns those lines.
      */
-    List<String> retargeted(GatewayCleanup.Resource api, String previousTarget, Target target) {
+    List<String> retargeted(GatewayCleanup.Resource api, Target previousTarget, Target target) {
         List<String> lines = MappingRemoval.removeFromOtherHosts(mappings, api, previousTarget, target);
         report(lines);
         return lines;
