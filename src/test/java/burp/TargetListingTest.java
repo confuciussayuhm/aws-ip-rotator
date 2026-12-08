@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.apigateway.model.*;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,6 +25,9 @@ class TargetListingTest {
     private static final int CROWD = 499;
     private static final String TARGET = "https://target.example/base";
     private static final String TARGET_NAME = "aws_ip_rotator_target_example";
+    // java.net.URL reads this host and java.net.URI does not. The UI gives its gateway the name below.
+    private static final String UNDERSCORE_TARGET = "https://my_host.example.com/base";
+    private static final String UNDERSCORE_NAME = "aws_ip_rotator_my_host_example_com";
     // Per region: the REST APIs AWS lists, in order. Per API ID: its /{proxy+} integration URI.
     private final Map<String, List<RestApi>> apis = new ConcurrentHashMap<>();
     private final Map<String, String> backends = new ConcurrentHashMap<>();
@@ -82,6 +86,46 @@ class TargetListingTest {
         var page = list("us-east-1", TARGET);
         assertEquals(List.of("target-east"), items(page).asList().stream().map(i -> i.getAsJsonObject().get("id").getAsString()).toList());
         assertOnlyInspected("target-east", "impostor");
+    }
+
+    @Test void listingsByTargetFindTheGatewayTheUiMadeForAHostWithAnUnderscore() {
+        add("us-east-1", api("target-east", TARGET_NAME), TARGET + "/{proxy}");
+        add("us-east-1", api("underscore-east", UNDERSCORE_NAME), UNDERSCORE_TARGET + "/{proxy}");
+
+        var listing = rotators(new String[]{"us-east-1"}, UNDERSCORE_TARGET + "/");
+        assertTrue(listing.get("complete").getAsBoolean(), listing.toString());
+        assertEquals(List.of("underscore-east"), gateways(listing).asList().stream().map(g -> g.getAsJsonObject().get("apiId").getAsString()).toList());
+        var page = list("us-east-1", UNDERSCORE_TARGET);
+        assertEquals("COMPLETE", page.get("status").getAsString(), page.toString());
+        assertEquals(List.of("underscore-east"), items(page).asList().stream().map(i -> i.getAsJsonObject().get("id").getAsString()).toList());
+        assertEquals("MATCH", items(page).get(0).getAsJsonObject().get("targetMatch").getAsString());
+        assertOnlyInspected("underscore-east");
+    }
+
+    @Test void creationForAHostWithAnUnderscoreFindsTheUiGatewayCreatesTheRestAndMapsThemAll() {
+        add("us-east-1", api("underscore-east", UNDERSCORE_NAME), UNDERSCORE_TARGET + "/{proxy}");
+        apis.put("eu-west-1", List.of());
+        List<String> creates = new ArrayList<>();
+        Map<String, DomainConfig> domains = new LinkedHashMap<>();
+        var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
+            creates.add(r + " " + t);
+            return new GatewayCreation.DeployedGateway(r, "underscore-west", "https://underscore-west.execute-api." + r + ".amazonaws.com/" + s + "/");
+        }, (t, g, active) -> MappingAddition.add(domains, t, g, true).toJson(), () -> true);
+
+        var out = JsonParser.parseString(creation.create(UNDERSCORE_TARGET, "v1", new String[]{"us-east-1", "eu-west-1"}, true, () -> true))
+                .getAsJsonObject();
+
+        var results = out.getAsJsonArray("results");
+        assertEquals("EXISTS", results.get(0).getAsJsonObject().get("status").getAsString(), out.toString());
+        assertEquals("[\"underscore-east\"]", results.get(0).getAsJsonObject().get("apiIds").toString());
+        assertEquals("CREATED", results.get(1).getAsJsonObject().get("status").getAsString(), out.toString());
+        assertEquals(List.of("eu-west-1 " + UNDERSCORE_TARGET), creates);
+        var mapping = out.getAsJsonObject("mapping");
+        assertEquals("my_host.example.com", mapping.get("domain").getAsString(), out.toString());
+        assertEquals(2, mapping.get("added").getAsInt());
+        assertEquals(List.of("https://underscore-east.execute-api.us-east-1.amazonaws.com/v1",
+                "https://underscore-west.execute-api.eu-west-1.amazonaws.com/v1"),
+                domains.get("my_host.example.com").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
     }
 
     @Test void withoutTargetUrlListingsStillCoverEveryApiWhateverItsName() {

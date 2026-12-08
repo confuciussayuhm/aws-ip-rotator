@@ -356,23 +356,6 @@ public final class GatewayInventory {
         catch (IllegalArgumentException e) { return false; }
     }
 
-    private record Target(String scheme, String host, int port, String rawPath) {
-        static Target parse(String text) {
-            URI uri = URI.create(text);
-            String scheme = uri.getScheme();
-            if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
-                    || uri.getHost() == null || uri.getRawUserInfo() != null || uri.getRawQuery() != null
-                    || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65535
-                    || uri.getRawAuthority().endsWith(":")) {
-                throw new IllegalArgumentException("Expected a literal HTTP(S) backend URL");
-            }
-            String protocol = scheme.toLowerCase(Locale.ROOT);
-            int defaultPort = protocol.equals("https") ? 443 : 80;
-            int port = uri.getPort() == -1 ? defaultPort : uri.getPort();
-            return new Target(protocol, uri.getHost().toLowerCase(Locale.ROOT), port, uri.getRawPath());
-        }
-    }
-
     private static String emptyToNull(String s) { return s == null || s.isEmpty() ? null : s; }
 
     private static String errorCode(RuntimeException e) {

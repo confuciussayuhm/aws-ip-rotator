@@ -1,7 +1,6 @@
 package burp;
 
 import com.google.gson.JsonObject;
-import java.net.URI;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -33,7 +32,7 @@ final class MappingAddition {
      */
     static Result add(Map<String, DomainConfig> domains, String targetUrl, List<GatewayCreation.DeployedGateway> gateways,
             boolean masterEnabled) {
-        String host = URI.create(targetUrl).getHost();
+        String host = Target.parse(targetUrl).host();
         var existing = DomainConfig.find(domains, host);
         String key = existing != null ? existing.getKey() : host.toLowerCase(Locale.ROOT);
         DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
