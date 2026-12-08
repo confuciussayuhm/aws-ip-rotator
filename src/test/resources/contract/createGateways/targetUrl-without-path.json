@@ -1,0 +1,59 @@
+{
+  "request": {
+    "targetUrl": "https://target.example",
+    "stageName": "v1",
+    "regions": [
+      "us-east-1",
+      "eu-west-1",
+      "ap-southeast-2",
+      "eu-central-1",
+      "sa-east-1"
+    ],
+    "addToDomainMapping": true
+  },
+  "reply": {
+    "targetUrl": "https://target.example",
+    "stageName": "v1",
+    "state": "COMPLETE",
+    "completed": 5,
+    "total": 5,
+    "elapsedSeconds": 4,
+    "results": [
+      {
+        "region": "us-east-1",
+        "status": "CREATED",
+        "apiId": "n4b7q2t9e6",
+        "proxyUrl": "https://n4b7q2t9e6.execute-api.us-east-1.amazonaws.com/v1/"
+      },
+      {
+        "region": "eu-west-1",
+        "status": "EXISTS",
+        "apiIds": [
+          "k7m2p9q4r1"
+        ]
+      },
+      {
+        "region": "ap-southeast-2",
+        "status": "FAILED",
+        "error": "LimitExceededException"
+      },
+      {
+        "region": "eu-central-1",
+        "apiId": "w3x8z1c6v5",
+        "status": "FAILED",
+        "error": "TooManyRequestsException"
+      },
+      {
+        "region": "sa-east-1",
+        "status": "UNVERIFIED"
+      }
+    ],
+    "mapping": {
+      "domain": "target.example",
+      "added": 2,
+      "gatewayCount": 2,
+      "enabled": true,
+      "effective": true
+    }
+  }
+}

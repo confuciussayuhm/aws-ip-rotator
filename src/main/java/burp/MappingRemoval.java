@@ -5,8 +5,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Takes a deleted REST API's gateways out of the domain mappings, so no mapping keeps routing to an API that no longer
- * exists. Every path that deletes a gateway in AWS runs it once AWS accepted the deletion. The caller saves and
+ * Takes a REST API's gateways out of the domain mappings they no longer serve: every mapping once AWS deleted the API,
+ * or read it as made for a path, and every mapping for another host once Update Gateway pointed it at a new host.
+ * Every path that deletes a gateway in AWS runs the removal once AWS accepted the deletion. The caller saves and
  * displays the result.
  */
 final class MappingRemoval {
@@ -33,9 +34,9 @@ final class MappingRemoval {
     /** Removes every gateway of the REST API from every mapping. One result per mapping that changed. */
     static List<Result> remove(MappingStore mappings, GatewayCleanup.Resource api, boolean masterEnabled) {
         List<Result> changed = new ArrayList<>();
-        for (DomainConfig dc : mappings.all()) {
-            int removed = dc.removeGatewaysOf(api);
-            if (removed > 0) changed.add(new Result(dc.getDomain(), removed, dc.getGatewayCount(), dc.isEffective(masterEnabled)));
+        for (var removal : mappings.removeGatewaysOf(api, name -> true)) {
+            DomainConfig dc = removal.mapping();
+            changed.add(new Result(dc.getDomain(), removal.removed(), dc.getGatewayCount(), dc.isEffective(masterEnabled)));
         }
         return changed;
     }
@@ -60,6 +61,27 @@ final class MappingRemoval {
             log.add("Removed REST API " + api.id() + " in " + api.region() + " from mapping " + m.domain()
                     + ": it was made for " + target.pathAndWhy() + ". Update Gateway to " + target.withoutPath().url()
                     + " to use it again.");
+        }
+        return log;
+    }
+
+    /**
+     * After Update Gateway pointed api at target, a host other than the one of previousTarget, the target it had: takes
+     * the API's gateways out of every mapping for a host other than target's. A mapping sends its host's requests through
+     * each of its gateways, and this one now sends them to target's host. Returns one line per mapping changed, for the
+     * log; none when the host stayed the same. A null previousTarget names no host to keep, so it counts as another host.
+     * The caller saves and displays the mappings.
+     */
+    static List<String> removeFromOtherHosts(MappingStore mappings, GatewayCleanup.Resource api, Target previousTarget,
+                                             Target target) {
+        String host = MappingStore.name(target.host());
+        if (previousTarget != null && MappingStore.name(previousTarget.host()).equals(host)) return List.of();
+        List<String> log = new ArrayList<>();
+        for (var removal : mappings.removeGatewaysOf(api, name -> !name.equals(host))) {
+            DomainConfig dc = removal.mapping();
+            log.add("Removed REST API " + api.id() + " in " + api.region() + " from mapping " + dc.getDomain()
+                    + ": Update Gateway pointed it at " + target.url() + ", so it would send " + dc.getDomain()
+                    + "'s requests to another host.");
         }
         return log;
     }

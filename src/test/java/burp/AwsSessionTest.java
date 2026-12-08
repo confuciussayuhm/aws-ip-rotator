@@ -171,6 +171,71 @@ class AwsSessionTest {
         assertEquals(List.of(automatic), closed);
     }
 
+    @Test void aTestConnectionClosesTheConnectionTheSavedLoginMadeOnceItIsReplaced() throws Exception {
+        settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
+        AwsIpRotatorManager automatic = closeable();
+        AwsIpRotatorManager tested = closeable();
+        AwsSession session = session(login -> login.method() == AwsLogin.Method.DEFAULT_CREDENTIALS ? automatic : tested);
+        session.reopen(this::use);
+        run(background);
+        run(ui);
+
+        assertSame(tested, session.test(AwsLogin.profile("assessment", "us-east-1")));
+
+        assertEquals(List.of(automatic), closed);
+    }
+
+    @Test void aFailedTestConnectionClosesTheConnectionItReplacesToo() throws Exception {
+        AwsIpRotatorManager first = closeable();
+        AwsSession session = session(login -> {
+            if (login.method() == AwsLogin.Method.ACCESS_KEY) return first;
+            throw new IllegalStateException("The config profile (typo) could not be found");
+        });
+        session.test(AwsLogin.accessKey("AKIAEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "eu-west-2"));
+
+        assertThrows(IllegalStateException.class, () -> session.test(AwsLogin.profile("typo", "us-east-1")));
+
+        assertEquals(List.of(first), closed, "The tab drops the connection before it tests, so nothing uses it any more");
+    }
+
+    @Test void unloadingClosesTheConnectionATestConnectionMade() throws Exception {
+        AwsIpRotatorManager tested = closeable();
+        AwsSession session = session(login -> tested);
+        session.test(AwsLogin.profile("assessment", "us-east-1"));
+
+        session.close();
+
+        assertEquals(List.of(tested), closed);
+    }
+
+    @Test void aTestConnectionThatConnectsAfterTheExtensionUnloadsIsClosedNotUsed() {
+        AwsIpRotatorManager tested = closeable();
+        AwsSession[] unloading = new AwsSession[1];
+        AwsSession session = session(login -> {
+            unloading[0].close();
+            return tested;
+        });
+        unloading[0] = session;
+
+        var e = assertThrows(IllegalStateException.class, () -> session.test(AwsLogin.profile("assessment", "us-east-1")));
+
+        assertEquals("The extension unloaded while it connected to AWS.", e.getMessage());
+        assertEquals(List.of(tested), closed);
+    }
+
+    @Test void unloadingClosesTheConnectionTheSavedLoginMade() {
+        settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
+        AwsIpRotatorManager automatic = closeable();
+        AwsSession session = session(login -> automatic);
+        session.reopen(this::use);
+        run(background);
+        run(ui);
+
+        session.close();
+
+        assertEquals(List.of(automatic), closed);
+    }
+
     private final List<AwsIpRotatorManager> closed = new ArrayList<>();
 
     private AwsIpRotatorManager closeable() {

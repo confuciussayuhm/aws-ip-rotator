@@ -428,7 +428,7 @@ class GatewayDispatcherTest {
         var dispatcher = dispatcher(mappings);
         dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
         dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
-        mappings.find(DOMAIN).removeGateway(new GatewayConfig(gateways(3)[2], "us-east-1"));
+        mappings.removeGateway(DOMAIN, gateways(3)[2]);
 
         var result = dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
 
@@ -452,7 +452,7 @@ class GatewayDispatcherTest {
                 for (int i = 0; i < 400; i++) {
                     var gateway = new GatewayConfig("https://w" + writer + "n" + i + ".execute-api.us-east-1.amazonaws.com/v1", "us-east-1");
                     mappings.addGateway(DOMAIN, gateway);
-                    if (i % 2 == 0) mapping.removeGateway(gateway);
+                    if (i % 2 == 0) mappings.removeGateway(DOMAIN, gateway.getGatewayUrl());
                 }
                 return null;
             }));

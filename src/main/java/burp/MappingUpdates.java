@@ -6,9 +6,10 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * What the domain mappings do when AWS tells the rotator a gateway is gone, or was made for a path: it comes out of
- * every mapping that held it, each changed mapping shows its new gateway count, a log line names each change, and the
- * mappings are saved with the project. Call it on the event thread, the one thread that edits mappings.
+ * What the domain mappings do when AWS tells the rotator a gateway is gone, or was made for a path, or when Update
+ * Gateway points one at another host: it comes out of every mapping it no longer serves, each changed mapping shows its
+ * new gateway count, a log line names each change, and the mappings are saved with the project. Call it on the event
+ * thread, the one thread that edits mappings.
  */
 final class MappingUpdates {
     private final MappingStore mappings;
@@ -52,7 +53,21 @@ final class MappingUpdates {
      * from before the store refused them, and a saved gateway has no target until the rotator reads it.
      */
     void targetRead(GatewayCleanup.Resource api, String targetUrl) {
-        List<String> lines = MappingRemoval.removeMadeForAPath(mappings, api, targetUrl);
+        report(MappingRemoval.removeMadeForAPath(mappings, api, targetUrl));
+    }
+
+    /**
+     * After Update Gateway pointed api at target, from previousTarget: when the host changed, or previousTarget is null
+     * because it named no host, the gateway leaves every mapping for another host, with one log line per mapping, since
+     * it would send that host's requests to target's. Returns those lines.
+     */
+    List<String> retargeted(GatewayCleanup.Resource api, Target previousTarget, Target target) {
+        List<String> lines = MappingRemoval.removeFromOtherHosts(mappings, api, previousTarget, target);
+        report(lines);
+        return lines;
+    }
+
+    private void report(List<String> lines) {
         if (lines.isEmpty()) return;
         lines.forEach(log);
         mappings.all().forEach(show);

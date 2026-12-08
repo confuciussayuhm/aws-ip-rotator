@@ -6,6 +6,8 @@ import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
+import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
+import software.amazon.awssdk.identity.spi.IdentityProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.*;
@@ -34,14 +36,22 @@ public class AwsIpRotatorManager {
 
     /** An inventory of this connection's account, which tells targetReads each gateway target it reads. */
     public GatewayInventory inventory(GatewayInventory.TargetReads targetReads) {
-        ApiGatewayClient initialized = client;
-        if (initialized == null) throw new IllegalStateException("AWS client not initialized");
-        var config = initialized.serviceClientConfiguration();
-        return new GatewayInventory(config.region(), config.credentialsProvider(), targetReads);
+        return new GatewayInventory(region, regionalClients(), targetReads);
     }
 
     RegionalGatewayCleanup cleanupBackend() {
-        return new RegionalGatewayCleanup(region, client.serviceClientConfiguration().credentialsProvider());
+        return new RegionalGatewayCleanup(region, regionalClients());
+    }
+
+    /** The credentials of this connection, which every regional client it makes carries. */
+    private IdentityProvider<? extends AwsCredentialsIdentity> credentials() {
+        ApiGatewayClient initialized = client;
+        if (initialized == null) throw new IllegalStateException("AWS client not initialized");
+        return initialized.serviceClientConfiguration().credentialsProvider();
+    }
+
+    private RegionalClients regionalClients() {
+        return new RegionalClients(credentials());
     }
 
     /**
@@ -240,7 +250,7 @@ public class AwsIpRotatorManager {
         // Uses the same credentials provider as the main client
         try (ApiGatewayClient tempClient = ApiGatewayClient.builder()
                 .region(targetRegion)
-                .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
+                .credentialsProvider(credentials())
                 .build()) {
 
             String template = getSwaggerTemplate(target);
@@ -303,43 +313,6 @@ public class AwsIpRotatorManager {
             // If we can't get stages, default to "v1"
         }
         return "v1"; // Default stage name
-    }
-
-    /**
-     * List all AWS IP Rotator gateways in the current region
-     */
-    public List<AwsIpRotatorGateway> listGateways() {
-        List<AwsIpRotatorGateway> gateways = new ArrayList<>();
-        try {
-            GetRestApisRequest request = GetRestApisRequest.builder().build();
-            GetRestApisResponse response = client.getRestApis(request);
-
-            for (RestApi api : response.items()) {
-                try {
-                    String apiId = api.id();
-                    String targetUrl = getIntegrationUri(apiId);
-                    if (targetUrl != null) {
-                        String stageName = getStageName(client, apiId);
-                        String proxyUrl = String.format("https://%s.execute-api.%s.amazonaws.com/%s/",
-                                apiId, region.id(), stageName);
-
-                        gateways.add(new AwsIpRotatorGateway(
-                                apiId,
-                                api.name(),
-                                api.createdDate(),
-                                targetUrl,
-                                proxyUrl,
-                                region.id()
-                        ));
-                    }
-                } catch (Exception e) {
-                    // Skip APIs that don't have the expected structure
-                }
-            }
-        } catch (Exception e) {
-            lastError = "Failed to list gateways: " + e.getMessage();
-        }
-        return gateways;
     }
 
     /**
@@ -412,7 +385,7 @@ public class AwsIpRotatorManager {
             if (client != null) {
                 tempClient = ApiGatewayClient.builder()
                         .region(targetRegion)
-                        .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
+                        .credentialsProvider(credentials())
                         .build();
             } else {
                 return regionGateways;
@@ -478,7 +451,7 @@ public class AwsIpRotatorManager {
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             try (ApiGatewayClient tempClient = ApiGatewayClient.builder()
                     .region(targetRegion)
-                    .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
+                    .credentialsProvider(credentials())
                     .build()) {
                 tempClient.deleteRestApi(request);
                 return;
@@ -497,68 +470,11 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Update a AWS IP Rotator gateway to point to a new URL
+     * Update Gateway for this connection's account. It reaches each REST API in the region the API lives in, through a
+     * client made with this connection's credentials, as gateway creation and deletion do.
      */
-    public boolean updateGateway(String apiId, String newTargetUrl) {
-        try {
-            // Remove trailing slash
-            if (newTargetUrl.endsWith("/")) {
-                newTargetUrl = newTargetUrl.substring(0, newTargetUrl.length() - 1);
-            }
-
-            String resourceId = getProxyResourceId(apiId);
-            if (resourceId == null) {
-                lastError = "Unable to find proxy resource for API";
-                return false;
-            }
-
-            UpdateIntegrationRequest request = UpdateIntegrationRequest.builder()
-                    .restApiId(apiId)
-                    .resourceId(resourceId)
-                    .httpMethod("ANY")
-                    .patchOperations(
-                            PatchOperation.builder()
-                                    .op(Op.REPLACE)
-                                    .path("/uri")
-                                    .value(newTargetUrl + "/{proxy}")
-                                    .build()
-                    )
-                    .build();
-
-            client.updateIntegration(request);
-            return true;
-        } catch (Exception e) {
-            lastError = "Failed to update gateway: " + e.getMessage();
-            return false;
-        }
-    }
-
-    /**
-     * Get the resource ID for the /{proxy+} path
-     */
-    private String getProxyResourceId(String apiId) {
-        try {
-            GetResourcesRequest request = GetResourcesRequest.builder()
-                    .restApiId(apiId)
-                    .build();
-            GetResourcesResponse response = client.getResources(request);
-
-            for (Resource resource : response.items()) {
-                if ("/{proxy+}".equals(resource.path())) {
-                    return resource.id();
-                }
-            }
-        } catch (Exception e) {
-            lastError = "Failed to get resource: " + e.getMessage();
-        }
-        return null;
-    }
-
-    /**
-     * Get the integration URI for an API (using instance client)
-     */
-    private String getIntegrationUri(String apiId) {
-        return getIntegrationUriForClient(client, apiId);
+    GatewayUpdate gatewayUpdate() {
+        return new GatewayUpdate(regionalClients()::rest);
     }
 
     /**
@@ -637,7 +553,9 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Close the API Gateway client
+     * Closes this connection's own API Gateway client. Gateway work already running on this connection keeps going: it
+     * reaches AWS through regional clients it makes from this connection's credentials, which closing this client leaves
+     * working.
      */
     public void close() {
         if (client != null) {

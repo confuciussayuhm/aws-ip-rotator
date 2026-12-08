@@ -4,8 +4,6 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
-import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
-import software.amazon.awssdk.identity.spi.IdentityProvider;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.regions.ServiceMetadata;
@@ -14,7 +12,6 @@ import software.amazon.awssdk.services.apigateway.model.*;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.GetApisRequest;
 
-import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -54,14 +51,8 @@ public final class GatewayInventory {
     private final Function<Region, ApiGatewayV2Client> v2Client;
     private final TargetReads targetReads;
 
-    GatewayInventory(Region configuredRegion, IdentityProvider<? extends AwsCredentialsIdentity> credentials,
-                     TargetReads targetReads) {
-        this(configuredRegion,
-                r -> ApiGatewayClient.builder().region(r).credentialsProvider(credentials)
-                        .endpointOverride(endpoint(REST_SERVICE, r)).build(),
-                r -> ApiGatewayV2Client.builder().region(r).credentialsProvider(credentials)
-                        .endpointOverride(endpoint(V2_SERVICE, r)).build(),
-                targetReads);
+    GatewayInventory(Region configuredRegion, RegionalClients clients, TargetReads targetReads) {
+        this(configuredRegion, clients::rest, clients::v2, targetReads);
     }
 
     // Only this package can substitute clients (offline tests). Callers supply region IDs, never endpoints.
@@ -88,12 +79,6 @@ public final class GatewayInventory {
                 .filter(r -> !r.isGlobalRegion() && r.metadata() != null)
                 .filter(r -> partition.equals(r.metadata().partition().id()))
                 .map(Region::id).distinct().sorted().toList();
-    }
-
-    private static URI endpoint(ServiceMetadata service, Region region) {
-        // SDK region metadata gives an AWS hostname, not a URL. Pin it so environmental
-        // service-endpoint overrides cannot redirect these credentialed inventory calls.
-        return URI.create("https://" + service.endpointFor(region));
     }
 
     public String regions() {

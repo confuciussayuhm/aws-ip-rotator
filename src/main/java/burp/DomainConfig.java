@@ -86,8 +86,9 @@ public class DomainConfig {
         return found[0];
     }
 
-    public void removeGateway(GatewayConfig gateway) {
-        gateways.remove(gateway);
+    /** Takes out the gateway with this URL. False when the mapping holds none. Outside tests, through MappingStore. */
+    boolean removeGateway(String gatewayUrl) {
+        return gateways.removeIf(g -> g.getGatewayUrl().equals(gatewayUrl));
     }
 
     public void clearGateways() {
@@ -103,7 +104,10 @@ public class DomainConfig {
         return gateways.stream().anyMatch(g -> g.belongsTo(api));
     }
 
-    /** Removes every gateway of the REST API ({@link GatewayConfig#belongsTo}) and returns how many it removed. */
+    /**
+     * Removes every gateway of the REST API ({@link GatewayConfig#belongsTo}) and returns how many it removed. Outside
+     * tests, through MappingStore.
+     */
     int removeGatewaysOf(GatewayCleanup.Resource api) {
         int before = gateways.size();
         gateways.removeIf(g -> g.belongsTo(api));
