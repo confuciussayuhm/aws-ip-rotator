@@ -1,0 +1,176 @@
+package burp;
+
+import org.junit.jupiter.api.Test;
+import java.util.ArrayList;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.*;
+
+class AwsSessionTest {
+    private final ProjectSettings settings = new ProjectSettings(ProjectData.object(), ProjectData::object);
+    private final List<AwsLogin> awsCalls = new ArrayList<>();
+    private final List<Runnable> background = new ArrayList<>();
+    private final List<Runnable> ui = new ArrayList<>();
+    private final List<String> output = new ArrayList<>();
+    private final List<String> errors = new ArrayList<>();
+    private final List<String> connected = new ArrayList<>();
+
+    private AwsSession session(AwsSession.Connector aws) {
+        return new AwsSession(settings, login -> {
+            awsCalls.add(login);
+            return aws.connect(login);
+        }, background::add, ui::add, output::add, errors::add);
+    }
+
+    private void use(AwsIpRotatorManager manager, boolean gatewayAdministration) {
+        connected.add(manager + " gatewayAdministration=" + gatewayAdministration);
+    }
+
+    @Test void aProjectThatSavedNoLoginOpensWithoutCallingAws() {
+        AwsSession session = session(login -> { throw new AssertionError("AWS called"); });
+
+        assertNull(session.reopen(this::use));
+
+        assertEquals(List.of(), background);
+        assertEquals(List.of(), awsCalls);
+        assertEquals(List.of(), connected);
+    }
+
+    @Test void aSavedLoginConnectsOffTheOpeningThreadAndHandsTheConnectionToTheUiWithTheGatewayBoxAsLeft() {
+        AwsLogin login = AwsLogin.profile("assessment", "eu-west-2");
+        settings.saveLogin(login);
+        settings.saveGatewayAdministration(true);
+        AwsIpRotatorManager manager = new AwsIpRotatorManager();
+        AwsSession session = session(saved -> manager);
+
+        assertEquals(login, session.reopen(this::use));
+        assertEquals(List.of(), awsCalls, "Opening the project does not wait for AWS");
+
+        run(background);
+        assertEquals(List.of(login), awsCalls);
+        assertEquals(List.of(), connected, "The connection reaches the UI on its own thread");
+
+        run(ui);
+        assertEquals(List.of(manager + " gatewayAdministration=true"), connected);
+        assertEquals(List.of("Connected to AWS in eu-west-2 with the AWS Profile saved in this project"), output);
+        assertEquals(List.of(), errors);
+    }
+
+    @Test void aSavedLoginThatFailsToConnectIsLoggedAndLeavesTheGatewayBoxOffAndTheSavedSettingsAsTheyWere() {
+        AwsLogin login = AwsLogin.accessKey("AKIAEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "eu-west-2");
+        settings.saveLogin(login);
+        settings.saveGatewayAdministration(true);
+        AwsSession session = session(saved -> { throw new IllegalStateException("The security token included in the request is invalid."); });
+
+        assertEquals(login, session.reopen(this::use));
+        run(background);
+        run(ui);
+
+        assertEquals(List.of(), connected);
+        assertEquals(List.of("Could not connect to AWS in eu-west-2 with the Access Key & Secret saved in this project: The "
+                + "security token included in the request is invalid. The AWS Configuration tab shows the saved settings; "
+                + "Test Connection to AWS connects with them."), errors);
+        assertEquals(login, settings.login());
+        assertTrue(settings.gatewayAdministration(), "The box comes back on at the next connection the project opens with");
+    }
+
+    @Test void aReasonForFailingThatEndsWithoutAFullStopGetsOneBeforeTheAdvice() {
+        settings.saveLogin(AwsLogin.profile("assessment", "eu-west-2"));
+        AwsSession session = session(saved -> { throw new IllegalStateException("Failed to initialize with profile: Profile file contained no credentials for profile 'assessment'"); });
+
+        session.reopen(this::use);
+        run(background);
+        run(ui);
+
+        assertEquals(List.of("Could not connect to AWS in eu-west-2 with the AWS Profile saved in this project: Failed to "
+                + "initialize with profile: Profile file contained no credentials for profile 'assessment'. The AWS "
+                + "Configuration tab shows the saved settings; Test Connection to AWS connects with them."), errors);
+    }
+
+    @Test void aFailedTestConnectionLeavesTheSavedLoginAsItWas() {
+        AwsLogin saved = AwsLogin.accessKey("AKIAEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "eu-west-2");
+        settings.saveLogin(saved);
+        AwsSession session = session(login -> { throw new IllegalStateException("The config profile (typo) could not be found"); });
+
+        var e = assertThrows(IllegalStateException.class, () -> session.test(AwsLogin.profile("typo", "us-east-1")));
+
+        assertEquals("The config profile (typo) could not be found", e.getMessage());
+        assertEquals(saved, settings.login());
+    }
+
+    @Test void aSuccessfulTestConnectionSavesItsLoginAndClearsTheSavedGatewayBox() throws Exception {
+        settings.saveLogin(AwsLogin.accessKey("AKIAEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "eu-west-2"));
+        settings.saveGatewayAdministration(true);
+        AwsIpRotatorManager manager = new AwsIpRotatorManager();
+        AwsSession session = session(login -> manager);
+
+        assertSame(manager, session.test(AwsLogin.profile("assessment", "us-east-1")));
+
+        assertEquals(AwsLogin.profile("assessment", "us-east-1"), settings.login());
+        assertFalse(settings.gatewayAdministration(), "Reconnecting clears the MCP gateway opt-in, in the project too");
+    }
+
+    @Test void aConnectionThatArrivesAfterTheExtensionUnloadsIsClosedNotUsed() {
+        settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
+        settings.saveGatewayAdministration(true);
+        AwsIpRotatorManager manager = closeable();
+        AwsSession session = session(login -> manager);
+
+        session.reopen(this::use);
+        run(background);
+        session.close();
+        run(ui);
+
+        assertEquals(List.of(), connected);
+        assertEquals(List.of(manager), closed);
+        assertEquals(List.of(), output);
+    }
+
+    @Test void aTestConnectionMadeWhileTheSavedLoginIsStillConnectingWins() throws Exception {
+        settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
+        settings.saveGatewayAdministration(true);
+        AwsIpRotatorManager automatic = closeable();
+        AwsIpRotatorManager tested = closeable();
+        AwsSession session = session(login -> login.method() == AwsLogin.Method.DEFAULT_CREDENTIALS ? automatic : tested);
+
+        session.reopen(this::use);
+        assertSame(tested, session.test(AwsLogin.profile("assessment", "us-east-1")));
+        run(background);
+        run(ui);
+
+        assertEquals(List.of(), connected);
+        assertEquals(List.of(automatic), closed);
+        assertEquals(List.of(), output);
+        assertEquals(AwsLogin.profile("assessment", "us-east-1"), settings.login());
+    }
+
+    @Test void aFailedTestConnectionMadeWhileTheSavedLoginIsStillConnectingStillWins() {
+        settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
+        AwsIpRotatorManager automatic = closeable();
+        AwsSession session = session(login -> {
+            if (login.method() == AwsLogin.Method.DEFAULT_CREDENTIALS) return automatic;
+            throw new IllegalStateException("The config profile (typo) could not be found");
+        });
+
+        session.reopen(this::use);
+        assertThrows(IllegalStateException.class, () -> session.test(AwsLogin.profile("typo", "us-east-1")));
+        run(background);
+        run(ui);
+
+        assertEquals(List.of(), connected, "The tab shows the login just tested, so the saved one's connection is not used");
+        assertEquals(List.of(automatic), closed);
+    }
+
+    private final List<AwsIpRotatorManager> closed = new ArrayList<>();
+
+    private AwsIpRotatorManager closeable() {
+        return new AwsIpRotatorManager() {
+            @Override public void close() {
+                closed.add(this);
+            }
+        };
+    }
+
+    private static void run(List<Runnable> queue) {
+        while (!queue.isEmpty()) queue.remove(0).run();
+    }
+}
