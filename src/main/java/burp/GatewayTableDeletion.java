@@ -53,14 +53,20 @@ final class GatewayTableDeletion {
     }
 
     private void deleteOne(Gateway g, List<String> failures) {
+        String label = g.name() + " (" + g.apiId() + ") - " + g.region() + ": ";
         try {
             aws.delete(g.apiId(), g.region());
         } catch (Exception e) {
-            failures.add(g.name() + " (" + g.apiId() + ") - " + g.region() + ": " + e.getMessage());
+            failures.add(label + e.getMessage());
             return;
         }
         var api = new GatewayCleanup.Resource(g.region(), g.apiId());
         deleted.accept(api);
-        unmap.accept(api);
+        try {
+            unmap.accept(api);
+        } catch (RuntimeException e) {
+            failures.add(label + "deleted in AWS, but the domain mappings could not be updated (" + e.getMessage()
+                    + "); remove it from them by hand");
+        }
     }
 }

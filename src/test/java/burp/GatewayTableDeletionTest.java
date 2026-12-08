@@ -20,12 +20,16 @@ class GatewayTableDeletionTest {
     private final Map<String, Exception> refusals = new ConcurrentHashMap<>();
     private final List<String> deletedInAws = Collections.synchronizedList(new ArrayList<>());
     private final List<String> rowsRemoved = Collections.synchronizedList(new ArrayList<>());
+    private volatile String unmapFailsFor;
     private final GatewayTableDeletion deletion = new GatewayTableDeletion(
             (apiId, region) -> {
                 if (refusals.containsKey(apiId)) throw refusals.get(apiId);
                 deletedInAws.add(apiId);
             },
-            gateway -> MappingRemoval.remove(domains, gateway, true),
+            gateway -> {
+                if (gateway.id().equals(unmapFailsFor)) throw new IllegalStateException("Burp UI operation interrupted.");
+                MappingRemoval.remove(domains, gateway, true);
+            },
             gateway -> rowsRemoved.add(gateway.id()));
 
     @Test void deletingOneGatewayRemovesItsUrlFromEveryMappingThatHeldIt() {
@@ -53,6 +57,18 @@ class GatewayTableDeletionTest {
         assertEquals(Set.of("east1", "east2"), Set.copyOf(rowsRemoved));
         assertEquals(List.of(stageUrl("west1", EU)), mappedUrls("alpha.example"));
         assertEquals(List.of(stageUrl("west1", EU)), mappedUrls("zulu.example"));
+    }
+
+    @Test void aGatewayDeletedInAwsWhoseMappingsCouldNotBeUpdatedIsReportedAndTheOthersStillProceed() {
+        map("alpha.example", mapped("east1", US), mapped("west1", EU));
+        unmapFailsFor = "east1";
+
+        var failures = deletion.delete(List.of(row("east1", US), row("west1", EU)));
+
+        assertEquals(List.of("aws_ip_rotator_target_example (east1) - us-east-1: deleted in AWS, but the domain mappings "
+                + "could not be updated (Burp UI operation interrupted.); remove it from them by hand"), failures);
+        assertEquals(Set.of("east1", "west1"), Set.copyOf(rowsRemoved));
+        assertEquals(List.of(stageUrl("east1", US)), mappedUrls("alpha.example"));
     }
 
     private static String stageUrl(String apiId, String region) {
