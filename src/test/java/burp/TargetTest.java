@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class TargetTest {
     @Test void gatewayForAHostWithAnUnderscoreIsNamedAsTheUiNamesIt() {
         assertEquals("aws_ip_rotator_my_host_example_com", Target.parse("https://my_host.example.com/base").gatewayName());
-        assertEquals("aws_ip_rotator_my_host_example_com", AwsIpRotatorManager.gatewayName("https://My_Host.example.com:8443/base/"));
+        assertEquals("aws_ip_rotator_my_host_example_com", Target.parse("https://My_Host.example.com:8443/base/").gatewayName());
     }
 
     @Test void hostWithAnUnderscoreKeepsItsPortAndPath() {

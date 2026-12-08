@@ -20,7 +20,7 @@ class MassSetupHostsTest {
         var host = setup.hosts().get(0);
         assertEquals("api.example.com", host.domain());
         assertEquals("https://api.example.com", host.target().url());
-        assertEquals("aws_ip_rotator_api_example_com", AwsIpRotatorManager.gatewayName(host.target().url()));
+        assertEquals("aws_ip_rotator_api_example_com", host.target().gatewayName());
     }
 
     @Test void aPortThatIsNotTheSchemesDefaultStaysInTheTarget() {
@@ -29,7 +29,7 @@ class MassSetupHostsTest {
 
         assertEquals(List.of("http://plain.example:8080", "https://tls.example:8443", "http://odd.example:443"),
                 setup.hosts().stream().map(h -> h.target().url()).toList());
-        assertEquals("aws_ip_rotator_plain_example", AwsIpRotatorManager.gatewayName(setup.hosts().get(0).target().url()));
+        assertEquals("aws_ip_rotator_plain_example", setup.hosts().get(0).target().gatewayName());
     }
 
     @Test void aHostTheTargetParserRejectsIsSkippedWithTheReasonAndGetsNoTarget() {
@@ -52,7 +52,7 @@ class MassSetupHostsTest {
                 "A mapping keeps the host as Burp writes it, which is what a request is looked up by");
         assertEquals(Target.parse("https://[2001:db8::1]:8443"), setup.hosts().get(0).target());
         assertEquals("https://[2001:db8::1]:8443", setup.hosts().get(0).target().url());
-        assertEquals("aws_ip_rotator_[2001:db8::1]", AwsIpRotatorManager.gatewayName(setup.hosts().get(0).target().url()));
+        assertEquals("aws_ip_rotator_[2001:db8::1]", setup.hosts().get(0).target().gatewayName());
         assertEquals("http://[::1]", setup.hosts().get(1).target().url());
         assertEquals(List.of("not.ipv6:8080"), setup.skipped().stream().map(MassSetupHosts.Skipped::host).toList());
     }

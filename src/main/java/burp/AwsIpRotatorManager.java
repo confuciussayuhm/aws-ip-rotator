@@ -105,17 +105,6 @@ public class AwsIpRotatorManager {
         }
     }
 
-    /**
-     * The REST API name this extension gives a gateway for targetUrl ({@link Target#gatewayName}). Every way of making a
-     * gateway parses its target first, so text that is no target is refused here, before AWS is asked to import an API
-     * under a name that says nothing about where it sends requests.
-     *
-     * @throws IllegalArgumentException with {@link Target#INVALID} when targetUrl is no target
-     */
-    static String gatewayName(String targetUrl) {
-        return Target.parse(targetUrl).gatewayName();
-    }
-
     private String getSwaggerTemplate(Target target) {
         String targetUrl = target.url();
         // Remove trailing slash
