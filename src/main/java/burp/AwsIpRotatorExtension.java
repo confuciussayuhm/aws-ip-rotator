@@ -205,11 +205,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
         gatewayAdmin.enable(inventory, cleanup, creation);
     }
 
-    private GatewayCreation.DeployedGateway createForMcp(AwsIpRotatorManager manager, String target, String region, String stage) throws Exception {
+    private GatewayCreation.DeployedGateway createForMcp(AwsIpRotatorManager manager, Target target, String region, String stage) throws Exception {
         long started = System.nanoTime();
         try {
             var g = manager.createGatewayInRegionOrThrow(target, region, stage);
-            logging.logToOutput("MCP creation: created REST API " + g.apiId + " in " + g.region + " for " + target + " in "
+            logging.logToOutput("MCP creation: created REST API " + g.apiId + " in " + g.region + " for " + target.url() + " in "
                     + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms");
             SwingUtilities.invokeLater(() -> {
                 if (!unloaded && awsManager == manager) {
@@ -218,7 +218,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             });
             return new GatewayCreation.DeployedGateway(g.region, g.apiId, g.proxyUrl);
         } catch (Exception e) {
-            logging.logToError("MCP creation failed in " + region + " for " + target + ": " + e.getMessage());
+            logging.logToError("MCP creation failed in " + region + " for " + target.url() + ": " + e.getMessage());
             throw e;
         }
     }
@@ -1290,7 +1290,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
             Target target = acceptTargetUrl(enteredUrl);
             if (target == null) return;
             // Each gateway is made for the whole host
-            String targetUrl = target.withoutPath().url();
+            Target host = target.withoutPath();
+            String targetUrl = host.url();
             String dropped = droppedPath(target);
             if (dropped != null) logging.logToOutput("Create Gateway: " + dropped);
             settings.saveChoices(GatewayChoices.Dialog.CREATE_GATEWAY, dialog.choices());
@@ -1314,7 +1315,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             try {
                                 logging.logToOutput("Creating AWS IP Rotator gateway for: " + targetUrl + " in region: " + region + " with stage: " + stageName);
 
-                                AwsIpRotatorManager.AwsIpRotatorGateway gateway = manager.createGatewayInRegion(targetUrl, region, stageName);
+                                AwsIpRotatorManager.AwsIpRotatorGateway gateway = manager.createGatewayInRegion(host, region, stageName);
 
                                 if (gateway != null) {
                                     successGateways.add(gateway);
@@ -2091,7 +2092,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 publish("Creating gateway " + completedOps.get() + "/" + totalOps + ": " + host.domain() + " in " + region + "...");
                                 logging.logToOutput("Creating gateway for " + host.domain() + " in " + region + "...");
                                 AwsIpRotatorManager.AwsIpRotatorGateway gateway =
-                                    awsManager.createGatewayInRegion(host.target().url(), region, stageName);
+                                    awsManager.createGatewayInRegion(host.target(), region, stageName);
 
                                 if (gateway != null) {
                                     successByHost.get(host.domain()).add(gateway);

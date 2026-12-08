@@ -98,7 +98,7 @@ class TargetListingTest {
         List<String> creates = new ArrayList<>();
         var domains = new MappingStore();
         var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
-            creates.add(r + " " + t);
+            creates.add(r + " " + t.url());
             return new GatewayCreation.DeployedGateway(r, "underscore-west", "https://underscore-west.execute-api." + r + ".amazonaws.com/" + s + "/");
         }, (t, g, active) -> MappingAddition.add(domains, t, g, true, e -> fail(e)).toJson(), () -> true, e -> fail(e));
 

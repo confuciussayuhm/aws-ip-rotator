@@ -116,13 +116,14 @@ public class AwsIpRotatorManager {
         return Target.parse(targetUrl).gatewayName();
     }
 
-    private String getSwaggerTemplate(String targetUrl) {
+    private String getSwaggerTemplate(Target target) {
+        String targetUrl = target.url();
         // Remove trailing slash
         if (targetUrl.endsWith("/")) {
             targetUrl = targetUrl.substring(0, targetUrl.length() - 1);
         }
 
-        String title = gatewayName(targetUrl);
+        String title = target.gatewayName();
         String versionDate = DateTimeFormatter.ISO_INSTANT.format(Instant.now());
 
         return String.format("""
@@ -222,27 +223,12 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Create a new AWS IP Rotator gateway in the current region
-     */
-    public AwsIpRotatorGateway createGateway(String targetUrl) {
-        return createGatewayInRegion(targetUrl, region.id());
-    }
-
-    /**
-     * Create a new AWS IP Rotator gateway in a specific region with default stage name
+     * Create a new AWS IP Rotator gateway for target in a specific region with custom stage name
      * This creates a temporary client for the specified region to create the gateway
      */
-    public AwsIpRotatorGateway createGatewayInRegion(String targetUrl, String regionName) {
-        return createGatewayInRegion(targetUrl, regionName, "v1");
-    }
-
-    /**
-     * Create a new AWS IP Rotator gateway in a specific region with custom stage name
-     * This creates a temporary client for the specified region to create the gateway
-     */
-    public AwsIpRotatorGateway createGatewayInRegion(String targetUrl, String regionName, String stageName) {
+    public AwsIpRotatorGateway createGatewayInRegion(Target target, String regionName, String stageName) {
         try {
-            return createGatewayInRegionOrThrow(targetUrl, regionName, stageName);
+            return createGatewayInRegionOrThrow(target, regionName, stageName);
         } catch (Exception e) {
             lastError = "Failed to create gateway in region " + regionName + ": " + e.getMessage();
             return null;
@@ -256,10 +242,10 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Same as {@link #createGatewayInRegion(String, String, String)} but reports the failure to the caller
+     * Same as {@link #createGatewayInRegion(Target, String, String)} but reports the failure to the caller
      * instead of the shared {@code lastError} field, so parallel callers each see their own cause.
      */
-    public AwsIpRotatorGateway createGatewayInRegionOrThrow(String targetUrl, String regionName, String stageName) throws Exception {
+    public AwsIpRotatorGateway createGatewayInRegionOrThrow(Target target, String regionName, String stageName) throws Exception {
         if (client == null) throw new IllegalStateException("Client not initialized");
         Region targetRegion = Region.of(regionName);
         // Uses the same credentials provider as the main client
@@ -268,7 +254,7 @@ public class AwsIpRotatorManager {
                 .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
                 .build()) {
 
-            String template = getSwaggerTemplate(targetUrl);
+            String template = getSwaggerTemplate(target);
 
             Map<String, String> parameters = new HashMap<>();
             parameters.put("endpointConfigurationTypes", "REGIONAL");
@@ -303,7 +289,7 @@ public class AwsIpRotatorManager {
                     apiId,
                     response.name(),
                     response.createdDate(),
-                    targetUrl,
+                    target.url(),
                     proxyUrl,
                     targetRegion.id()
             );

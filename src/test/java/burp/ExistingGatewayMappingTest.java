@@ -348,9 +348,9 @@ class ExistingGatewayMappingTest {
     private JsonObject create(String target, boolean addToMapping, String... regions) {
         var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
             creates.add(r);
-            createdFor.add(t);
+            createdFor.add(t.url());
             String id = "new" + r.replace("-", "");
-            existing(t, r, id, Instant.EPOCH, s);
+            existing(t.url(), r, id, Instant.EPOCH, s);
             return new GatewayCreation.DeployedGateway(r, id, "https://" + id + ".execute-api." + r + ".amazonaws.com/" + s + "/");
         }, (t, gateways, active) -> MappingAddition.add(domains, t, gateways, master, errors::add).toJson(), () -> true, errors::add);
         return JsonParser.parseString(creation.create(target, "v1", regions, addToMapping, () -> true)).getAsJsonObject();

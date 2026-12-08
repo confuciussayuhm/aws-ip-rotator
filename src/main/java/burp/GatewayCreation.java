@@ -77,7 +77,7 @@ final class GatewayCreation {
     interface Pages { String read(String region, String position, Target target); }
     /** The proxy URL of a REST API's deployed stage, in the form a created gateway reports; null when it has none. */
     interface DeployedStages { String proxyUrl(String region, String apiId); }
-    interface Creator { DeployedGateway create(String targetUrl, String region, String stageName) throws Exception; }
+    interface Creator { DeployedGateway create(Target target, String region, String stageName) throws Exception; }
     interface Mapper { JsonObject add(Target target, List<DeployedGateway> gateways, BooleanSupplier active); }
 
     enum Check { NO_MATCH, MATCH, UNKNOWN }
@@ -196,7 +196,7 @@ final class GatewayCreation {
         if (!active.getAsBoolean()) return failed(r, "SessionChanged");
         phase.accept("CREATING");
         try {
-            DeployedGateway c = creator.create(draft.host().url(), region, draft.stageName());
+            DeployedGateway c = creator.create(draft.host(), region, draft.stageName());
             r.addProperty("status", "CREATED");
             r.addProperty("apiId", c.apiId());
             r.addProperty("proxyUrl", c.proxyUrl());
