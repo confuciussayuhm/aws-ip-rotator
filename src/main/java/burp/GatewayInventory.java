@@ -106,13 +106,6 @@ public final class GatewayInventory {
     }
 
     private String list(String region, String kind, String position, String targetUrl, boolean dated) {
-        if (targetUrl == null || targetUrl.isEmpty()) return list(region, kind, position, null, PAGE_SIZE, name -> true, dated);
-        String expected = AwsIpRotatorManager.gatewayName(targetUrl);
-        return list(region, kind, position, targetUrl, MAX_PAGE_SIZE, expected::equalsIgnoreCase, dated);
-    }
-
-    private String list(String region, String kind, String position, String targetUrl, int pageSize, Predicate<String> inspect,
-                        boolean dated) {
         boolean knownKind = kind != null && supported.containsKey(kind);
         boolean knownRegion = knownKind && region != null && supported.get(kind).contains(region);
         Page page = new Page(knownRegion ? region : null, knownKind ? kind : null);
@@ -132,22 +125,22 @@ public final class GatewayInventory {
         String token = emptyToNull(position);
         try {
             Region awsRegion = Region.of(region);
-            String next = kind.equals("REST") ? readRest(awsRegion, token, target, page, pageSize, inspect, dated)
-                    : readV2(awsRegion, token, page);
+            String next = kind.equals("REST") ? readRest(awsRegion, token, target, page, dated) : readV2(awsRegion, token, page);
             return page.finish(token, emptyToNull(next));
         } catch (RuntimeException e) {
             return page.error(errorCode(e));
         }
     }
 
-    private String readRest(Region region, String position, Target target, Page page, int pageSize, Predicate<String> inspect,
-                            boolean dated) {
+    // A page filtered to a target holds up to MAX_PAGE_SIZE APIs and inspects only those named for it.
+    private String readRest(Region region, String position, Target target, Page page, boolean dated) {
+        int pageSize = target == null ? PAGE_SIZE : MAX_PAGE_SIZE;
         try (ApiGatewayClient client = restClient.apply(region)) {
             var response = client.getRestApis(GetRestApisRequest.builder().position(position).limit(pageSize).build());
             for (RestApi api : response.items()) {
                 JsonObject item = page.row(api.id(), api.name(), "REST");
                 if (target != null) {
-                    if (!inspect.test(api.name())) continue;
+                    if (!target.gatewayName().equalsIgnoreCase(api.name())) continue;
                     try {
                         if (!matches(client, api.id(), target)) continue;
                         item.addProperty("targetMatch", "MATCH");
