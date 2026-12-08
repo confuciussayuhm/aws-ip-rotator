@@ -68,6 +68,15 @@ record Target(String scheme, String host, int port, String rawPath) {
         return new Target(scheme, host, port, "");
     }
 
+    /**
+     * For a target that names a path: the path, its host, and why the rotator uses a gateway only for the whole host.
+     * Every message about a path the rotator does not use says it with this. Null when the target names no path.
+     */
+    String pathAndWhy() {
+        return hasPath() ? "the path " + rawPath + " of " + withoutPath().url() + ": a domain mapping sends every path of its "
+                + "host through each of its gateways, so a gateway serves a whole host" : null;
+    }
+
     /** The target as a URL: scheme://host, :port when it is not the scheme's default, then the path. */
     String url() {
         int defaultPort = scheme.equals("https") ? 443 : 80;

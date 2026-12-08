@@ -2298,13 +2298,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
         }
     }
 
-    /**
-     * What the UI says when a gateway is made for target without the path it named: a mapping sends every path of its
-     * host through each of its gateways, so a gateway serves a whole host. Null when target names no path.
-     */
+    /** What the UI says when a gateway is made for target without the path it named. Null when target names no path. */
     private static String droppedPath(Target target) {
-        return target.hasPath() ? "The path " + target.rawPath() + " was dropped: a gateway serves a whole host, so it points to "
-                + target.withoutPath().url() + "." : null;
+        return target.hasPath() ? "Dropped " + target.pathAndWhy() + ". The gateway points to " + target.withoutPath().url() + "."
+                : null;
     }
 
     /**

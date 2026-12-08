@@ -76,8 +76,7 @@ final class MappingStore {
         refuseUnusableUrl(gateway.getGatewayUrl());
         if (target != null && target.hasPath()) {
             String origin = target.withoutPath().url();
-            throw new IllegalArgumentException(gateway.label() + " was made for the path " + target.rawPath() + " of " + origin
-                    + ", and a domain mapping sends every path of its host through each of its gateways. Update Gateway to "
+            throw new IllegalArgumentException(gateway.label() + " was made for " + target.pathAndWhy() + ". Update Gateway to "
                     + origin + " and add it again.");
         }
         return ensure(host).addGateway(gateway);

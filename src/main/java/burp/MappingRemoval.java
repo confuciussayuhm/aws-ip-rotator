@@ -64,9 +64,8 @@ final class MappingRemoval {
         List<String> log = new ArrayList<>();
         for (Result m : remove(domains, api, false)) {
             log.add("Removed REST API " + api.id() + " in " + api.region() + " from mapping " + m.domain()
-                    + ": it was made for the path " + target.rawPath() + " of " + target.withoutPath().url()
-                    + ", and a mapping sends every path of its host through each of its gateways. Update Gateway to "
-                    + target.withoutPath().url() + " to use it again.");
+                    + ": it was made for " + target.pathAndWhy() + ". Update Gateway to " + target.withoutPath().url()
+                    + " to use it again.");
         }
         return log;
     }

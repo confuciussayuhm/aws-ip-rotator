@@ -49,8 +49,7 @@ final class GatewayCreation {
 
         /** The note a result carries when targetUrl has a path, naming the path and the target used; null when it has none. */
         String note() {
-            return target.hasPath() ? "Dropped the path " + target.rawPath() + " from targetUrl: a gateway serves a whole host, "
-                    + "so these gateways are for " + host().url() + "." : null;
+            return target.hasPath() ? "Dropped " + target.pathAndWhy() + ". These gateways are for " + host().url() + "." : null;
         }
 
         Draft {

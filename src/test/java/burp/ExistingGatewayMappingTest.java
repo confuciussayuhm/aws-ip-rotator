@@ -246,8 +246,9 @@ class ExistingGatewayMappingTest {
         assertEquals("https://Target.example/base/", out.get("targetUrl").getAsString());
         assertEquals(Set.of("targetUrl", "note", "stageName", "state", "completed", "total", "elapsedSeconds", "results", "mapping"),
                 out.keySet());
-        assertEquals("Dropped the path /base from targetUrl: a gateway serves a whole host, so these gateways are for "
-                + "https://target.example.", out.get("note").getAsString());
+        assertEquals("Dropped the path /base of https://target.example: a domain mapping sends every path of its host through "
+                + "each of its gateways, so a gateway serves a whole host. These gateways are for https://target.example.",
+                out.get("note").getAsString());
         assertEquals(List.of("https://newuseast1.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
     }
 

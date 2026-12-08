@@ -73,8 +73,8 @@ class PathGatewayRemovalTest {
         reloaded.load(project, line -> {});
         assertEquals(List.of(HOST_GW), reloaded.find("target.example").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
         assertEquals(List.of("Removed REST API pathgw1234 in us-east-1 from mapping target.example: it was made for the path "
-                + "/base of https://target.example, and a mapping sends every path of its host through each of its gateways. "
-                + "Update Gateway to https://target.example to use it again."), log);
+                + "/base of https://target.example: a domain mapping sends every path of its host through each of its gateways, "
+                + "so a gateway serves a whole host. Update Gateway to https://target.example to use it again."), log);
     }
 
     @Test void aTargetWithoutAPathSavesNothing() {

@@ -27,9 +27,9 @@ class MappingStoreTest {
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("target.example",
                 new GatewayConfig(EAST, "us-east-1"), Target.parseBackend("https://target.example/base/")));
 
-        assertEquals("abc123defg (us-east-1) was made for the path /base of https://target.example, and a domain mapping "
-                + "sends every path of its host through each of its gateways. Update Gateway to https://target.example "
-                + "and add it again.", e.getMessage());
+        assertEquals("abc123defg (us-east-1) was made for the path /base of https://target.example: a domain mapping "
+                + "sends every path of its host through each of its gateways, so a gateway serves a whole host. Update Gateway "
+                + "to https://target.example and add it again.", e.getMessage());
         assertNull(mappings.find("target.example"), "A refused gateway makes no mapping");
     }
 
