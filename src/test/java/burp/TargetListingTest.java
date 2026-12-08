@@ -4,8 +4,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.*;
 
 import java.time.Duration;
@@ -15,7 +13,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -28,12 +25,8 @@ class TargetListingTest {
     // java.net.URL reads this host and java.net.URI does not. The UI gives its gateway the name below.
     private static final String UNDERSCORE_TARGET = "https://my_host.example.com/base";
     private static final String UNDERSCORE_NAME = "aws_ip_rotator_my_host_example_com";
-    // Per region: the REST APIs AWS lists, in order. Per API ID: its /{proxy+} integration URI.
-    private final Map<String, List<RestApi>> apis = new ConcurrentHashMap<>();
-    private final Map<String, String> backends = new ConcurrentHashMap<>();
-    private final Set<String> inspected = ConcurrentHashMap.newKeySet();
-    private final GatewayInventory inventory = new GatewayInventory(Region.US_EAST_1, r -> new Crowded(r.id()),
-            r -> fail("V2 is never read"));
+    private final RotatorAccount account = new RotatorAccount();
+    private final GatewayInventory inventory = account.inventory();
 
     @Test void rotatorListingFindsTheTargetsGatewayInACrowdedRegion() {
         crowdWithTarget("us-east-1", "target-east");
@@ -104,7 +97,6 @@ class TargetListingTest {
 
     @Test void creationForAHostWithAnUnderscoreFindsTheUiGatewayCreatesTheRestAndMapsThemAll() {
         add("us-east-1", api("underscore-east", UNDERSCORE_NAME), UNDERSCORE_TARGET + "/{proxy}");
-        apis.put("eu-west-1", List.of());
         List<String> creates = new ArrayList<>();
         Map<String, DomainConfig> domains = new LinkedHashMap<>();
         var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
@@ -163,29 +155,22 @@ class TargetListingTest {
 
     /** Backend reads are the cost that grows with the account; only APIs named for the target may have one. */
     private void assertOnlyInspected(String... ids) {
-        var unexpected = inspected.stream().filter(id -> !Set.of(ids).contains(id)).count();
+        var unexpected = account.inspected.stream().filter(id -> !Set.of(ids).contains(id)).count();
         assertEquals(0, unexpected, "Backend reads of APIs not named for the target");
-        assertEquals(Set.of(ids), inspected);
+        assertEquals(Set.of(ids), account.inspected);
     }
 
     /** CROWD rotator gateways for other targets, with the target's own gateway in the middle. */
     private void crowdWithTarget(String region, String targetId) {
-        List<RestApi> list = new ArrayList<>();
         for (int i = 0; i < CROWD; i++) {
-            String id = region + "-other-" + i;
-            list.add(api(id, "aws_ip_rotator_other" + i + "_example"));
-            backends.put(id, "https://other" + i + ".example/{proxy}");
+            if (i == CROWD / 2) add(region, api(targetId, TARGET_NAME), TARGET + "/{proxy}");
+            add(region, api(region + "-other-" + i, "aws_ip_rotator_other" + i + "_example"), "https://other" + i + ".example/{proxy}");
         }
-        list.add(CROWD / 2, api(targetId, TARGET_NAME));
-        backends.put(targetId, TARGET + "/{proxy}");
-        apis.put(region, list);
     }
 
+    // Every gateway here is deployed, at stage v1.
     private void add(String region, RestApi api, String backend) {
-        List<RestApi> list = new ArrayList<>(apis.getOrDefault(region, List.of()));
-        list.add(api);
-        apis.put(region, list);
-        backends.put(api.id(), backend);
+        account.add(region, api, backend, "v1");
     }
 
     private JsonObject rotators(String[] regions, String target) {
@@ -198,30 +183,4 @@ class TargetListingTest {
     private static JsonArray gateways(JsonObject o) { return o.getAsJsonArray("gateways"); }
     private static JsonArray regions(JsonObject o) { return o.getAsJsonArray("regions"); }
     private static RestApi api(String id, String name) { return RestApi.builder().id(id).name(name).createdDate(Instant.EPOCH).build(); }
-
-    // Pages honour the requested limit, as AWS does (up to 500).
-    private class Crowded implements ApiGatewayClient {
-        private final String region;
-        Crowded(String region) { this.region = region; }
-        public GetRestApisResponse getRestApis(GetRestApisRequest req) {
-            List<RestApi> all = apis.getOrDefault(region, List.of());
-            int at = req.position() == null ? 0 : Integer.parseInt(req.position());
-            int end = Math.min(at + req.limit(), all.size());
-            var page = GetRestApisResponse.builder().items(all.subList(Math.min(at, all.size()), end));
-            return (end < all.size() ? page.position(String.valueOf(end)) : page).build();
-        }
-        public GetResourcesResponse getResources(GetResourcesRequest req) {
-            inspected.add(req.restApiId());
-            return GetResourcesResponse.builder().items(Resource.builder().id("root").path("/").build(),
-                    Resource.builder().id("proxy-id").path("/{proxy+}").build()).build();
-        }
-        public GetIntegrationResponse getIntegration(GetIntegrationRequest req) {
-            return GetIntegrationResponse.builder().type(IntegrationType.HTTP_PROXY).uri(backends.get(req.restApiId())).build();
-        }
-        public GetStagesResponse getStages(GetStagesRequest req) {
-            return GetStagesResponse.builder().item(Stage.builder().stageName("v1").build()).build();
-        }
-        public String serviceName() { return "test"; }
-        public void close() { }
-    }
 }

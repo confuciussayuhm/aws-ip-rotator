@@ -6,8 +6,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
-import software.amazon.awssdk.regions.Region;
-import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.*;
 
 import java.time.Instant;
@@ -17,7 +15,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -28,17 +25,12 @@ class ExistingGatewayMappingTest {
     private static final String DOMAIN = "target.example";
     private static final String US = "us-east-1", EU = "eu-west-1";
 
-    // Per region: the REST APIs AWS lists. Per API ID: its /{proxy+} backend and its stages.
-    private final Map<String, List<RestApi>> apis = new ConcurrentHashMap<>();
-    private final Map<String, String> backends = new ConcurrentHashMap<>();
-    private final Map<String, List<String>> stages = new ConcurrentHashMap<>();
+    private final RotatorAccount account = new RotatorAccount();
     private final List<String> creates = Collections.synchronizedList(new ArrayList<>());
     private final Map<String, DomainConfig> domains = new LinkedHashMap<>();
-    private final List<String> stageReads = Collections.synchronizedList(new ArrayList<>());
     private final List<String> errors = Collections.synchronizedList(new ArrayList<>());
     private boolean master = true;
-    private final GatewayInventory inventory = new GatewayInventory(Region.US_EAST_1, r -> new Account(r.id()),
-            r -> fail("V2 is never read"));
+    private final GatewayInventory inventory = account.inventory();
 
     @Test void everyRegionExistingStillBuildsTheMapping() {
         existing(US, "east1", "prod");
@@ -129,7 +121,7 @@ class ExistingGatewayMappingTest {
 
         assertEquals(1, out.getAsJsonObject("mapping").get("added").getAsInt());
         assertEquals(List.of("https://middle.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
-        assertFalse(stageReads.contains("newest"), "Stages are read oldest first, up to the first deployed one");
+        assertFalse(account.stageReads.contains("newest"), "Stages are read oldest first, up to the first deployed one");
     }
 
     @ParameterizedTest @ValueSource(booleans = {true, false})
@@ -138,7 +130,7 @@ class ExistingGatewayMappingTest {
         Runnable younger = () -> existing(US, "younger", Instant.parse("2026-02-01T00:00:00Z"), "v1");
         (newestFirst ? List.of(younger, oldest) : List.of(oldest, younger)).forEach(Runnable::run);
         existing(EU, "west1", "v1");
-        stages.remove("oldest");
+        account.failStageReads("oldest");
 
         var out = create(US, EU);
 
@@ -146,7 +138,7 @@ class ExistingGatewayMappingTest {
         var mapping = out.getAsJsonObject("mapping");
         assertEquals(1, mapping.get("added").getAsInt());
         assertEquals(List.of("https://west1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
-        assertFalse(stageReads.contains("younger"), "A younger gateway never stands in for one that cannot be read");
+        assertFalse(account.stageReads.contains("younger"), "A younger gateway never stands in for one that cannot be read");
         assertEquals(1, errors.size(), errors.toString());
         assertTrue(errors.get(0).contains(US) && errors.get(0).contains("oldest") && errors.get(0).contains("Too Many Requests"),
                 errors.get(0));
@@ -246,7 +238,7 @@ class ExistingGatewayMappingTest {
     @Test void existingGatewayWhoseStagesCannotBeReadIsLeftOut() {
         existing(US, "east1", "prod");
         existing(EU, "unreadable", "v1");
-        stages.remove("unreadable");
+        account.failStageReads("unreadable");
 
         var out = create(US, EU);
 
@@ -262,7 +254,7 @@ class ExistingGatewayMappingTest {
 
         assertEquals("EXISTS", result(out, 0).get("status").getAsString());
         assertFalse(out.has("mapping"));
-        assertTrue(stageReads.isEmpty());
+        assertTrue(account.stageReads.isEmpty());
         assertTrue(domains.isEmpty());
     }
 
@@ -281,11 +273,7 @@ class ExistingGatewayMappingTest {
     private void existing(String region, String id, String... stageNames) { existing(region, id, Instant.EPOCH, stageNames); }
 
     private void existing(String region, String id, Instant created, String... stageNames) {
-        List<RestApi> list = new ArrayList<>(apis.getOrDefault(region, List.of()));
-        list.add(RestApi.builder().id(id).name(TARGET_NAME).createdDate(created).build());
-        apis.put(region, list);
-        backends.put(id, TARGET + "/{proxy}");
-        stages.put(id, List.of(stageNames));
+        account.add(region, RestApi.builder().id(id).name(TARGET_NAME).createdDate(created).build(), TARGET + "/{proxy}", stageNames);
     }
 
     // A gateway already in the target's mapping, as "Use gateway for mapping" puts it there.
@@ -298,29 +286,4 @@ class ExistingGatewayMappingTest {
     }
 
     private static JsonObject result(JsonObject out, int i) { return out.getAsJsonArray("results").get(i).getAsJsonObject(); }
-
-    private class Account implements ApiGatewayClient {
-        private final String region;
-        Account(String region) { this.region = region; }
-        public GetRestApisResponse getRestApis(GetRestApisRequest req) {
-            return GetRestApisResponse.builder().items(apis.getOrDefault(region, List.of())).build();
-        }
-        public GetResourcesResponse getResources(GetResourcesRequest req) {
-            return GetResourcesResponse.builder().items(Resource.builder().id("root").path("/").build(),
-                    Resource.builder().id("proxy-id").path("/{proxy+}").build()).build();
-        }
-        public GetIntegrationResponse getIntegration(GetIntegrationRequest req) {
-            return GetIntegrationResponse.builder().type(IntegrationType.HTTP_PROXY).uri(backends.get(req.restApiId())).build();
-        }
-        public GetStagesResponse getStages(GetStagesRequest req) {
-            stageReads.add(req.restApiId());
-            if (!stages.containsKey(req.restApiId())) {
-                throw TooManyRequestsException.builder().statusCode(429).message("Too Many Requests").build();
-            }
-            var items = stages.get(req.restApiId()).stream().map(s -> Stage.builder().stageName(s).build()).toList();
-            return GetStagesResponse.builder().item(items).build();
-        }
-        public String serviceName() { return "test"; }
-        public void close() { }
-    }
 }

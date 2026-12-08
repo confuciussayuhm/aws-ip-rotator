@@ -1,0 +1,74 @@
+package burp;
+
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.*;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.junit.jupiter.api.Assertions.fail;
+
+/**
+ * An AWS account of rotator-shaped REST APIs (a /{proxy+} resource with an HTTP_PROXY integration), for inventory and
+ * creation tests. Per region, the APIs AWS lists, in the order they were added and a page of the requested size at a
+ * time; per API, its backend and its stages.
+ */
+final class RotatorAccount {
+    private final Map<String, List<RestApi>> apis = new ConcurrentHashMap<>();
+    private final Map<String, String> backends = new ConcurrentHashMap<>();
+    private final Map<String, List<String>> stages = new ConcurrentHashMap<>();
+    /** The API IDs whose backend was read. */
+    final Set<String> inspected = ConcurrentHashMap.newKeySet();
+    /** The API IDs whose stages were read, in order. */
+    final List<String> stageReads = Collections.synchronizedList(new ArrayList<>());
+
+    /** Lists api in region after the APIs already there, proxying to backend, with these stages (none: undeployed). */
+    void add(String region, RestApi api, String backend, String... stageNames) {
+        apis.computeIfAbsent(region, r -> Collections.synchronizedList(new ArrayList<>())).add(api);
+        backends.put(api.id(), backend);
+        stages.put(api.id(), List.of(stageNames));
+    }
+
+    /** Reading the API's stages fails from now on, as when AWS throttles it. */
+    void failStageReads(String apiId) {
+        stages.remove(apiId);
+    }
+
+    /** An inventory of this account; it never reads V2 APIs. */
+    GatewayInventory inventory() {
+        return new GatewayInventory(Region.US_EAST_1, r -> new Client(r.id()), r -> fail("V2 is never read"));
+    }
+
+    private final class Client implements ApiGatewayClient {
+        private final String region;
+        Client(String region) { this.region = region; }
+        public GetRestApisResponse getRestApis(GetRestApisRequest req) {
+            List<RestApi> all = List.copyOf(apis.getOrDefault(region, List.of()));
+            int at = req.position() == null ? 0 : Integer.parseInt(req.position());
+            int end = Math.min(at + req.limit(), all.size());
+            var page = GetRestApisResponse.builder().items(all.subList(Math.min(at, all.size()), end));
+            return (end < all.size() ? page.position(String.valueOf(end)) : page).build();
+        }
+        public GetResourcesResponse getResources(GetResourcesRequest req) {
+            inspected.add(req.restApiId());
+            return GetResourcesResponse.builder().items(Resource.builder().id("root").path("/").build(),
+                    Resource.builder().id("proxy-id").path("/{proxy+}").build()).build();
+        }
+        public GetIntegrationResponse getIntegration(GetIntegrationRequest req) {
+            return GetIntegrationResponse.builder().type(IntegrationType.HTTP_PROXY).uri(backends.get(req.restApiId())).build();
+        }
+        public GetStagesResponse getStages(GetStagesRequest req) {
+            stageReads.add(req.restApiId());
+            var names = stages.get(req.restApiId());
+            if (names == null) throw TooManyRequestsException.builder().statusCode(429).message("Too Many Requests").build();
+            return GetStagesResponse.builder().item(names.stream().map(s -> Stage.builder().stageName(s).build()).toList()).build();
+        }
+        public String serviceName() { return "test"; }
+        public void close() { }
+    }
+}
