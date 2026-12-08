@@ -1184,33 +1184,30 @@ public class AwsIpRotatorExtension implements BurpExtension {
         gatewaysTableModel.setRowCount(0);
         setGatewayButtonsEnabled(false);
 
-        // Use SwingWorker to query in background thread; each region's results are streamed into
-        // the table as soon as that region returns, so the UI never blocks on all regions.
+        // Each region's results are streamed into the table as soon as that region returns, so the UI never blocks on
+        // all regions; they stop once Test Connection replaces the connection, as the table then follows the new one.
+        var refresh = new GatewayTableRefresh(() -> !unloaded && awsManager == manager,
+                gateway -> gatewaysTableModel.addRow(new Object[]{
+                    gateway.apiId,
+                    gateway.name,
+                    gateway.targetUrl,
+                    gateway.proxyUrl,
+                    gateway.region,
+                    gateway.createdDate.toString()
+                }),
+                mappingUpdates::targetRead);
         SwingWorker<Integer, Void> worker = new SwingWorker<>() {
             @Override
             protected Integer doInBackground() {
                 return manager.listGatewaysAllRegionsStreaming((region, gateways) ->
-                    SwingUtilities.invokeLater(() -> {
-                        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : gateways) {
-                            gatewaysTableModel.addRow(new Object[]{
-                                gateway.apiId,
-                                gateway.name,
-                                gateway.targetUrl,
-                                gateway.proxyUrl,
-                                gateway.region,
-                                gateway.createdDate.toString()
-                            });
-                            mappingUpdates.targetRead(new GatewayCleanup.Resource(gateway.region, gateway.apiId),
-                                    gateway.targetUrl);
-                        }
-                    }));
+                    SwingUtilities.invokeLater(() -> refresh.listed(gateways)));
             }
 
             @Override
             protected void done() {
                 try {
                     int total = get();
-                    logging.logToOutput("Refreshed gateway list: " + total + " gateways found across all regions");
+                    logging.logToOutput(refresh.finished(total));
                 } catch (Exception ex) {
                     logging.logToError("Failed to refresh gateway list: " + ex.getMessage());
                     JOptionPane.showMessageDialog(mainPanel,
