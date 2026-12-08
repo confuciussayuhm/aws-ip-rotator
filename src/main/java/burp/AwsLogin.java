@@ -7,13 +7,23 @@ package burp;
 record AwsLogin(Method method, String profile, String accessKey, String secretKey, String region) {
     /** The authentication methods, in the order the AWS Configuration tab lists them. */
     enum Method {
-        DEFAULT_CREDENTIALS("Default Credentials"), PROFILE("AWS Profile"), ACCESS_KEY("Access Key & Secret");
+        DEFAULT_CREDENTIALS("Default Credentials", "Default Credentials (Environment/Config)"),
+        PROFILE("AWS Profile", "AWS Profile"),
+        ACCESS_KEY("Access Key & Secret", "Access Key & Secret");
 
-        /** As the AWS Configuration tab names it. */
+        /** As the extension output names it. */
         final String label;
+        private final String option;
 
-        Method(String label) {
+        Method(String label, String option) {
             this.label = label;
+            this.option = option;
+        }
+
+        /** As the AWS Configuration tab's method list shows it. */
+        @Override
+        public String toString() {
+            return option;
         }
     }
 

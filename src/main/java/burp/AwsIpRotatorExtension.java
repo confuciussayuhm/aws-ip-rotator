@@ -989,11 +989,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         panel.add(new JLabel("AWS Authentication Method:"), gbc);
 
         gbc.gridy = 1;
-        JComboBox<String> authMethodCombo = new JComboBox<>(new String[]{
-            "Default Credentials (Environment/Config)",
-            "AWS Profile",
-            "Access Key & Secret"
-        });
+        JComboBox<AwsLogin.Method> authMethodCombo = new JComboBox<>(AwsLogin.Method.values());
         panel.add(authMethodCombo, gbc);
 
         // Profile name
@@ -1057,13 +1053,13 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Auth method change handler
         authMethodCombo.addActionListener(e -> {
-            int selected = authMethodCombo.getSelectedIndex();
-            profileLabel.setEnabled(selected == 1);
-            profileField.setEnabled(selected == 1);
-            accessKeyLabel.setEnabled(selected == 2);
-            accessKeyField.setEnabled(selected == 2);
-            secretKeyLabel.setEnabled(selected == 2);
-            secretKeyField.setEnabled(selected == 2);
+            var selected = (AwsLogin.Method) authMethodCombo.getSelectedItem();
+            profileLabel.setEnabled(selected == AwsLogin.Method.PROFILE);
+            profileField.setEnabled(selected == AwsLogin.Method.PROFILE);
+            accessKeyLabel.setEnabled(selected == AwsLogin.Method.ACCESS_KEY);
+            accessKeyField.setEnabled(selected == AwsLogin.Method.ACCESS_KEY);
+            secretKeyLabel.setEnabled(selected == AwsLogin.Method.ACCESS_KEY);
+            secretKeyField.setEnabled(selected == AwsLogin.Method.ACCESS_KEY);
         });
 
         // Test connection button
@@ -1075,7 +1071,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         connectButton.addActionListener(e -> {
             String region = (String) regionCombo.getSelectedItem();
             AwsLogin login;
-            switch (AwsLogin.Method.values()[authMethodCombo.getSelectedIndex()]) {
+            switch ((AwsLogin.Method) authMethodCombo.getSelectedItem()) {
                 case PROFILE -> {
                     String profile = profileField.getText().trim();
                     if (profile.isEmpty()) {
@@ -1139,8 +1135,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         // The login this project saved fills the tab, and connects in the background; the box above comes on once it has.
         AwsLogin saved = session.reopen(this::useSavedConnection);
         if (saved != null) {
-            // The tab lists the methods in AwsLogin.Method's order.
-            authMethodCombo.setSelectedIndex(saved.method().ordinal());
+            authMethodCombo.setSelectedItem(saved.method());
             if (saved.profile() != null) profileField.setText(saved.profile());
             if (saved.accessKey() != null) accessKeyField.setText(saved.accessKey());
             if (saved.secretKey() != null) secretKeyField.setText(saved.secretKey());
