@@ -681,15 +681,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     throw new NumberFormatException();
                 }
 
-                // Remove old and add new with updated weight
-                dc.removeGateway(oldGateway);
-                GatewayConfig newGateway = new GatewayConfig(oldGateway.getGatewayUrl(),
-                    oldGateway.getRegion(), weight);
-                config.mappings.addGateway(dc.getDomain(), newGateway);
+                // Change the weight in place: the gateway keeps its place in the mapping and is not added again
+                config.mappings.setWeight(dc.getDomain(), oldGateway.getGatewayUrl(), weight);
 
                 // Update display
                 gatewayListModel.set(gatewayIndex, String.format("%s (%s) [weight: %d%%]",
-                    newGateway.getGatewayUrl(), newGateway.getRegion(), newGateway.getWeight()));
+                    oldGateway.getGatewayUrl(), oldGateway.getRegion(), weight));
 
                 logging.logToOutput("Updated gateway weight for " + dc.getDomain() + ": " + oldGateway.getGatewayUrl() + " to " + weight + "%");
                 saveDomainMappings();

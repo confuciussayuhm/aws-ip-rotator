@@ -67,6 +67,20 @@ public class DomainConfig {
         return gateways.addIfAbsent(gateway);
     }
 
+    /**
+     * Gives the gateway with this URL a new weight, in the same place in the list. False when the mapping holds no
+     * gateway with the URL. Outside tests, through MappingStore.
+     */
+    boolean setWeight(String gatewayUrl, int weight) {
+        boolean[] found = {false};
+        gateways.replaceAll(g -> {
+            if (!g.getGatewayUrl().equals(gatewayUrl)) return g;
+            found[0] = true;
+            return new GatewayConfig(g.getGatewayUrl(), g.getRegion(), weight);
+        });
+        return found[0];
+    }
+
     public void removeGateway(GatewayConfig gateway) {
         gateways.remove(gateway);
     }

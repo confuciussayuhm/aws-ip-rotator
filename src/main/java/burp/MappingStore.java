@@ -77,6 +77,16 @@ final class MappingStore {
         return ensure(host).addGateway(gateway);
     }
 
+    /**
+     * Gives the host's gateway with this URL a new weight, where it is in the mapping. A gateway already in a mapping is
+     * never checked again here, so a weight edit never takes one out. False when the host's mapping holds no such
+     * gateway, or there is none.
+     */
+    boolean setWeight(String host, String gatewayUrl, int weight) {
+        DomainConfig mapping = find(host);
+        return mapping != null && mapping.setWeight(gatewayUrl, weight);
+    }
+
     /** Removes the host's mapping and returns it, or null when there was none. */
     DomainConfig remove(String host) {
         return mappings.remove(name(host));

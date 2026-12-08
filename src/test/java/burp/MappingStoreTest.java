@@ -59,6 +59,29 @@ class MappingStoreTest {
         assertEquals(List.of("other.example"), names());
     }
 
+    @Test void aWeightEditChangesOnlyThatGatewaysWeightAndKeepsItWhereItIs() {
+        mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
+        mappings.addGateway("api.example.com", new GatewayConfig(WEST, "eu-west-1", 30));
+        mappings.addGateway("api.example.com", new GatewayConfig(THIRD, "ap-south-1"));
+
+        assertTrue(mappings.setWeight("API.example.com", EAST, 40));
+
+        var gateways = mappings.find("api.example.com").getGateways();
+        assertEquals(List.of(EAST, WEST, THIRD), gateways.stream().map(GatewayConfig::getGatewayUrl).toList());
+        assertEquals(List.of(40, 30, 100), gateways.stream().map(GatewayConfig::getWeight).toList());
+        assertEquals(List.of("us-east-1", "eu-west-1", "ap-south-1"), gateways.stream().map(GatewayConfig::getRegion).toList());
+    }
+
+    @Test void aWeightEditForAGatewayNoMappingHoldsChangesNothing() {
+        mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
+
+        assertFalse(mappings.setWeight("api.example.com", WEST, 40));
+        assertFalse(mappings.setWeight("other.example.com", EAST, 40));
+
+        assertNull(mappings.find("other.example.com"));
+        assertEquals(100, mappings.find("api.example.com").getGateways().get(0).getWeight());
+    }
+
     @Test void aProjectHoldingAHostInSeveralCasesLoadsOneMappingUnderTheLowercaseHost() {
         var project = ProjectData.object();
         project.setChildObject("domain_0", saved("API.example.com", false, EAST));
