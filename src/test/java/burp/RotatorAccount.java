@@ -22,6 +22,7 @@ final class RotatorAccount {
     private final Map<String, List<RestApi>> apis = new ConcurrentHashMap<>();
     private final Map<String, String> backends = new ConcurrentHashMap<>();
     private final Map<String, List<String>> stages = new ConcurrentHashMap<>();
+    private final Set<String> unlistable = ConcurrentHashMap.newKeySet();
     /** The API IDs whose backend was read. */
     final Set<String> inspected = ConcurrentHashMap.newKeySet();
     /** The API IDs whose stages were read, in order. */
@@ -39,6 +40,11 @@ final class RotatorAccount {
         stages.remove(apiId);
     }
 
+    /** Listing the region's APIs fails from now on, as when AWS throttles it. */
+    void failListings(String region) {
+        unlistable.add(region);
+    }
+
     /** An inventory of this account; it never reads V2 APIs. */
     GatewayInventory inventory() {
         return inventory((api, targetUrl) -> {});
@@ -53,6 +59,7 @@ final class RotatorAccount {
         private final String region;
         Client(String region) { this.region = region; }
         public GetRestApisResponse getRestApis(GetRestApisRequest req) {
+            if (unlistable.contains(region)) throw TooManyRequestsException.builder().statusCode(429).message("Too Many Requests").build();
             List<RestApi> all = List.copyOf(apis.getOrDefault(region, List.of()));
             int at = req.position() == null ? 0 : Integer.parseInt(req.position());
             int end = Math.min(at + req.limit(), all.size());

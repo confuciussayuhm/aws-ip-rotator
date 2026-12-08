@@ -1,0 +1,27 @@
+{
+  "request": {
+    "targetUrl": "https://target.example/app/login",
+    "stageName": "v2",
+    "regions": [
+      "us-east-1"
+    ],
+    "addToDomainMapping": false
+  },
+  "reply": {
+    "targetUrl": "https://target.example/app/login",
+    "stageName": "v2",
+    "note": "Dropped the path /app/login of https://target.example: a domain mapping sends every path of its host through each of its gateways, so a gateway serves a whole host. These gateways are for https://target.example.",
+    "state": "COMPLETE",
+    "completed": 1,
+    "total": 1,
+    "elapsedSeconds": 4,
+    "results": [
+      {
+        "region": "us-east-1",
+        "status": "CREATED",
+        "apiId": "n4b7q2t9e6",
+        "proxyUrl": "https://n4b7q2t9e6.execute-api.us-east-1.amazonaws.com/v2/"
+      }
+    ]
+  }
+}
