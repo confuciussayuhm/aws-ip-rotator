@@ -93,6 +93,18 @@ public class DomainConfig {
         return gateways.size();
     }
 
+    /** Whether the mapping holds a gateway of the REST API ({@link GatewayConfig#belongsTo}). */
+    boolean holdsGatewayOf(GatewayCleanup.Resource api) {
+        return gateways.stream().anyMatch(g -> g.belongsTo(api));
+    }
+
+    /** Removes every gateway of the REST API ({@link GatewayConfig#belongsTo}) and returns how many it removed. */
+    int removeGatewaysOf(GatewayCleanup.Resource api) {
+        int before = gateways.size();
+        gateways.removeIf(g -> g.belongsTo(api));
+        return before - gateways.size();
+    }
+
     /** Whether the mapping holds a gateway from region, by each gateway's {@link GatewayConfig#knownRegion()}. */
     boolean holdsGatewayFrom(String region) {
         return gateways.stream().anyMatch(g -> region.equals(g.knownRegion()));

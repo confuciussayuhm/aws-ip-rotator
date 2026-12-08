@@ -27,20 +27,14 @@ final class MappingRemoval {
 
     /** Whether any mapping holds a gateway of the REST API. */
     static boolean uses(MappingStore mappings, GatewayCleanup.Resource api) {
-        return mappings.all().stream().anyMatch(domain -> domain.getGateways().stream().anyMatch(g -> belongsTo(g, api)));
+        return mappings.all().stream().anyMatch(mapping -> mapping.holdsGatewayOf(api));
     }
 
     /** Removes every gateway of the REST API from every mapping. One result per mapping that changed. */
     static List<Result> remove(MappingStore mappings, GatewayCleanup.Resource api, boolean masterEnabled) {
         List<Result> changed = new ArrayList<>();
         for (DomainConfig dc : mappings.all()) {
-            int removed = 0;
-            for (GatewayConfig g : dc.getGateways()) {
-                if (belongsTo(g, api)) {
-                    dc.removeGateway(g);
-                    removed++;
-                }
-            }
+            int removed = dc.removeGatewaysOf(api);
             if (removed > 0) changed.add(new Result(dc.getDomain(), removed, dc.getGatewayCount(), dc.isEffective(masterEnabled)));
         }
         return changed;
@@ -68,11 +62,5 @@ final class MappingRemoval {
                     + " to use it again.");
         }
         return log;
-    }
-
-    private static boolean belongsTo(GatewayConfig gateway, GatewayCleanup.Resource api) {
-        String prefix = api.id() + ".execute-api." + api.region() + ".";
-        String host = gateway.host();
-        return host != null && host.regionMatches(true, 0, prefix, 0, prefix.length());
     }
 }
