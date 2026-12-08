@@ -5,7 +5,11 @@ import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.http.handler.*;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.http.message.HttpRequestResponse;
+import burp.api.montoya.http.HttpMode;
 import burp.api.montoya.http.HttpService;
+import burp.api.montoya.http.RedirectionMode;
+import burp.api.montoya.http.RequestOptions;
+import burp.api.montoya.http.message.responses.HttpResponse;
 import burp.api.montoya.core.Registration;
 import burp.api.montoya.ui.UserInterface;
 import burp.api.montoya.logging.Logging;
@@ -48,6 +52,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
         "dev", "development", "test", "staging", "vpn", "tunnel", "forward",
         "redirect", "bypass", "rotate", "rotation", "security", "pentest"
     };
+
+    private static final String OLD_BURP = "[AWS IP Rotator] This Burp cannot answer a request from an extension (that needs "
+            + "Burp 2026.4 or later). Rotated requests are handed back to Burp to send, so Burp picks their upstream HTTP "
+            + "version: with Burp's upstream HTTP/2 on, HTTP/1.1 clients can get an unreadable HTTP/2 response.";
 
     private MontoyaApi api;
     private Logging logging;
@@ -157,13 +165,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
                             + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms");
                     return page;
                 },
+                inventory::proxyUrl,
                 (target, region, stage) -> createForMcp(manager, target, region, stage),
-                (target, gateways, active) -> addCreatedToMapping(manager, target, gateways, active),
+                (target, gateways, active) -> addToMapping(manager, target, gateways, active),
                 gatewayAdmin::hasMappingAccess);
         gatewayAdmin.enable(inventory, cleanup, creation);
     }
 
-    private GatewayCreation.Created createForMcp(AwsIpRotatorManager manager, String target, String region, String stage) throws Exception {
+    private GatewayCreation.DeployedGateway createForMcp(AwsIpRotatorManager manager, String target, String region, String stage) throws Exception {
         long started = System.nanoTime();
         try {
             var g = manager.createGatewayInRegionOrThrow(target, region, stage);
@@ -174,62 +183,40 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     gatewaysTableModel.addRow(new Object[]{g.apiId, g.name, g.targetUrl, g.proxyUrl, g.region, g.createdDate.toString()});
                 }
             });
-            return new GatewayCreation.Created(g.region, g.apiId, g.proxyUrl);
+            return new GatewayCreation.DeployedGateway(g.region, g.apiId, g.proxyUrl);
         } catch (Exception e) {
             logging.logToError("MCP creation failed in " + region + " for " + target + ": " + e.getMessage());
             throw e;
         }
     }
 
-    private com.google.gson.JsonObject addCreatedToMapping(AwsIpRotatorManager manager, String target,
-            List<GatewayCreation.Created> gateways, java.util.function.BooleanSupplier active) {
+    // Gateways the creation job made or found for the target, each with its deployed stage URL.
+    private com.google.gson.JsonObject addToMapping(AwsIpRotatorManager manager, String target,
+            List<GatewayCreation.DeployedGateway> gateways, java.util.function.BooleanSupplier active) {
         return UiCall.run(() -> {
             if (unloaded || awsManager != manager || !active.getAsBoolean()) throw new IllegalStateException("Session changed.");
-            String host = java.net.URI.create(target).getHost();
-            String key = config.domainConfigs.keySet().stream().filter(k -> k.equalsIgnoreCase(host)).findFirst()
-                    .orElse(host.toLowerCase(java.util.Locale.ROOT));
+            var added = MappingAddition.add(config.domainConfigs, target, gateways, config.enabled);
+            String key = added.domain();
             DomainConfig dc = config.domainConfigs.get(key);
-            boolean isNew = dc == null;
-            if (isNew) {
-                dc = new DomainConfig(key);
-                config.domainConfigs.put(key, dc);
-            }
-            int before = dc.getGatewayCount();
-            for (GatewayCreation.Created g : gateways) {
-                String proxyUrl = g.proxyUrl().endsWith("/") ? g.proxyUrl().substring(0, g.proxyUrl().length() - 1) : g.proxyUrl();
-                dc.addGateway(new GatewayConfig(proxyUrl, g.region()));
-            }
-            if (isNew) {
-                mappingsTableModel.addMapping(dc);
-            } else {
-                for (int i = 0; i < mappingsTableModel.getRowCount(); i++) {
-                    if (key.equals(mappingsTableModel.getValueAt(i, 0))) {
-                        mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
-                        break;
-                    }
+            boolean listed = false;
+            for (int i = 0; i < mappingsTableModel.getRowCount() && !listed; i++) {
+                if (key.equals(mappingsTableModel.getValueAt(i, 0))) {
+                    mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
+                    listed = true;
                 }
             }
+            if (!listed) mappingsTableModel.addMapping(dc);
             saveDomainMappings();
             refreshMappingDetails.run();
-            logging.logToOutput("MCP creation: added " + (dc.getGatewayCount() - before) + " gateway(s) to mapping " + key);
-            var m = new com.google.gson.JsonObject();
-            m.addProperty("domain", key);
-            m.addProperty("added", dc.getGatewayCount() - before);
-            m.addProperty("gatewayCount", dc.getGatewayCount());
-            m.addProperty("enabled", dc.isEnabled());
-            m.addProperty("effective", dc.isEffective(config.enabled));
-            return m;
+            logging.logToOutput("MCP creation: added " + added.added() + " gateway(s) to mapping " + key);
+            return added.toJson();
         });
     }
 
     private static boolean usesApi(GatewayConfig gateway, GatewayCleanup.Resource resource) {
         String prefix = resource.id() + ".execute-api." + resource.region() + ".";
-        try {
-            String host = java.net.URI.create(gateway.getGatewayUrl()).getHost();
-            return host != null && host.regionMatches(true, 0, prefix, 0, prefix.length());
-        } catch (IllegalArgumentException ignored) {
-            return false;
-        }
+        String host = gateway.host();
+        return host != null && host.regionMatches(true, 0, prefix, 0, prefix.length());
     }
 
     private boolean isMapped(GatewayCleanup.Resource resource) {
@@ -1932,10 +1919,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             URL url = new URL(targetUrl);
             String domain = url.getHost();
 
-            // Remove trailing slash from proxyUrl if present
-            if (proxyUrl.endsWith("/")) {
-                proxyUrl = proxyUrl.substring(0, proxyUrl.length() - 1);
-            }
+            proxyUrl = GatewayConfig.mappingUrl(proxyUrl);
 
             // Extract region from proxy URL
             String region = extractRegionFromUrl(proxyUrl);
@@ -2270,10 +2254,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                         // Add each gateway to domain config
                         for (AwsIpRotatorManager.AwsIpRotatorGateway gw : gateways) {
-                            String proxyUrl = gw.proxyUrl;
-                            if (proxyUrl.endsWith("/")) {
-                                proxyUrl = proxyUrl.substring(0, proxyUrl.length() - 1);
-                            }
+                            String proxyUrl = GatewayConfig.mappingUrl(gw.proxyUrl);
                             String region = extractRegionFromUrl(proxyUrl);
                             GatewayConfig gc = new GatewayConfig(proxyUrl, region);
                             dc.addGateway(gc);
@@ -2517,105 +2498,93 @@ public class AwsIpRotatorExtension implements BurpExtension {
         }
     }
 
+    /** The mode Burp sends a rewritten request upstream in: the client's own HTTP version (#1). */
+    static HttpMode httpMode(GatewayDispatcher.Protocol protocol) {
+        return protocol == GatewayDispatcher.Protocol.HTTP_2 ? HttpMode.HTTP_2 : HttpMode.HTTP_1;
+    }
+
     /**
-     * HTTP Handler that rewrites requests to use AWS IP Rotator with multi-region rotation
+     * Burp's side of rotation. It hands each request to {@link GatewayDispatcher}, which rewrites it for a gateway of
+     * its domain mapping; the rewritten request is sent here in the client's own HTTP version (and again through another
+     * gateway when no answer comes back) and the gateway's response, or the dispatcher's 502, answers the client
+     * (RequestToBeSentAction.spoof, Burp 2026.4 or later). On an older Burp it falls back
+     * to handing the rewritten request back to Burp, which then picks the upstream HTTP version itself.
      */
     private class AwsIpRotatorHttpHandler implements HttpHandler {
+        // A host that can never resolve (RFC 2606), so a request the rotator cannot route never reaches its target.
+        private static final String NOWHERE = "aws-ip-rotator.invalid";
+
+        private final GatewayDispatcher dispatcher = new GatewayDispatcher(new GatewayDispatcher.Settings() {
+            @Override public boolean enabled() { return config.enabled; }
+            @Override public Map<String, DomainConfig> mappings() { return config.domainConfigs; }
+            @Override public boolean preserveOriginalHost() { return config.preserveOriginalHost; }
+        }, new GatewayDispatcher.Log() {
+            @Override public void output(String message) { logging.logToOutput(message); }
+            @Override public void error(String message) { logging.logToError(message); }
+        });
+        private volatile boolean canAnswer = canAnswerRequests();
+
         @Override
         public RequestToBeSentAction handleHttpRequestToBeSent(HttpRequestToBeSent requestToBeSent) {
-            // Only process if enabled and configured
-            if (!config.enabled || config.domainConfigs.isEmpty()) {
-                return RequestToBeSentAction.continueWith(requestToBeSent);
-            }
+            HttpService service = requestToBeSent.httpService();
+            var request = new GatewayDispatcher.Request(service.secure(), service.host(), requestToBeSent.path(),
+                    requestToBeSent.httpVersion());
+            if (!canAnswer) return handBackToBurp(requestToBeSent, request);
 
-            // Check if this request is for any of our configured domains
-            String requestHost = requestToBeSent.httpService().host();
-            DomainConfig domainConfig = null;
-
-            // Find matching domain config (case-insensitive)
-            for (Map.Entry<String, DomainConfig> entry : config.domainConfigs.entrySet()) {
-                if (requestHost.equalsIgnoreCase(entry.getKey())) {
-                    domainConfig = entry.getValue();
-                    break;
-                }
-            }
-
-            if (domainConfig == null || !domainConfig.isEffective(config.enabled)) {
-                return RequestToBeSentAction.continueWith(requestToBeSent);
-            }
-
-            // Get the next gateway URL based on rotation strategy
-            String awsIpRotatorGatewayUrl = domainConfig.getNextGatewayUrl();
-
-            // Safety check
-            if (awsIpRotatorGatewayUrl == null) {
-                return RequestToBeSentAction.continueWith(requestToBeSent);
-            }
-
+            GatewayDispatcher.Result<HttpResponse> result =
+                    dispatcher.dispatch(request, (outbound, timeout) -> send(requestToBeSent, outbound, timeout));
+            HttpResponse response;
+            if (result instanceof GatewayDispatcher.Answered<HttpResponse> answered) response = answered.response();
+            else if (result instanceof GatewayDispatcher.BadGateway<HttpResponse> bad) response = HttpResponse.httpResponse(bad.response());
+            else return RequestToBeSentAction.continueWith(requestToBeSent);
             try {
-                // Parse AWS IP Rotator gateway URL
-                URL gatewayUrl = new URL(awsIpRotatorGatewayUrl);
-                String gatewayHost = gatewayUrl.getHost();
-                int gatewayPort = gatewayUrl.getPort() != -1 ? gatewayUrl.getPort() :
-                                  (gatewayUrl.getProtocol().equals("https") ? 443 : 80);
-                boolean isHttps = gatewayUrl.getProtocol().equals("https");
-                String gatewayPath = gatewayUrl.getPath();
+                return RequestToBeSentAction.spoof(response);
+            } catch (LinkageError e) {
+                canAnswer = false;
+                logging.logToError(OLD_BURP);
+                return handBackToBurp(requestToBeSent, request);
+            }
+        }
 
-                // Ensure gateway path ends with /
-                if (!gatewayPath.endsWith("/")) {
-                    gatewayPath += "/";
-                }
+        // Burp's sendRequest documents no failure mode: it may throw, return no response, or return its own error page.
+        // The header names let the dispatcher tell a gateway's response from Burp's page (see GatewayDispatcher.Reply).
+        private GatewayDispatcher.Reply<HttpResponse> send(HttpRequest original, GatewayDispatcher.Outbound outbound,
+                                                           java.time.Duration timeout) {
+            HttpRequestResponse exchange = api.http().sendRequest(rewrite(original, outbound), RequestOptions.requestOptions()
+                    .withHttpMode(httpMode(outbound.protocol()))
+                    .withRedirectionMode(RedirectionMode.NEVER)
+                    .withResponseTimeout(timeout.toMillis()));
+            if (exchange == null || !exchange.hasResponse()) return null;
+            HttpResponse response = exchange.response();
+            return new GatewayDispatcher.Reply<>(response,
+                    response.headers().stream().map(burp.api.montoya.http.message.HttpHeader::name).toList());
+        }
 
-                // Remove leading / from request path if present
-                String requestPath = requestToBeSent.path();
-                if (requestPath.startsWith("/")) {
-                    requestPath = requestPath.substring(1);
-                }
+        // Burp before 2026.4: rewrite only and let Burp send it. A request with no usable gateway goes nowhere.
+        private RequestToBeSentAction handBackToBurp(HttpRequestToBeSent original, GatewayDispatcher.Request request) {
+            var route = dispatcher.route(request);
+            if (route instanceof GatewayDispatcher.Route.Rewritten rewritten) {
+                return RequestToBeSentAction.continueWith(rewrite(original, rewritten.outbound()));
+            }
+            if (route instanceof GatewayDispatcher.Route.Nowhere) {
+                return RequestToBeSentAction.continueWith(original.withService(HttpService.httpService(NOWHERE, 443, true)));
+            }
+            return RequestToBeSentAction.continueWith(original);
+        }
 
-                // Build new path
-                String newPath = gatewayPath + requestPath;
+        private static HttpRequest rewrite(HttpRequest original, GatewayDispatcher.Outbound outbound) {
+            HttpRequest rewritten = original.withPath(outbound.path()).withUpdatedHeader("Host", outbound.host());
+            if (outbound.originalHost() != null) rewritten = rewritten.withAddedHeader("X-Original-Host", outbound.originalHost());
+            return rewritten.withService(HttpService.httpService(outbound.host(), outbound.port(), outbound.https()));
+        }
 
-                // Build modified request with new path
-                HttpRequest modifiedRequest = requestToBeSent.withPath(newPath);
-
-                // Update Host header
-                modifiedRequest = modifiedRequest.withUpdatedHeader("Host", gatewayHost);
-
-                // Optionally preserve original host
-                if (config.preserveOriginalHost) {
-                    modifiedRequest = modifiedRequest.withAddedHeader("X-Original-Host", requestHost);
-                }
-
-                // Create new HTTP service for the gateway
-                modifiedRequest = modifiedRequest.withService(
-                    HttpService.httpService(gatewayHost, gatewayPort, isHttps)
-                );
-
-                // Log detailed rewriting information
-                logging.logToOutput(String.format(
-                    "[AWS IP Rotator] Request Rewritten:\n" +
-                    "  Original: %s://%s%s\n" +
-                    "  Gateway:  %s://%s%s\n" +
-                    "  Host Header: %s -> %s\n" +
-                    "  SNI: %s (auto-set by Montoya API)\n" +
-                    "  Strategy: %s",
-                    requestToBeSent.httpService().secure() ? "https" : "http",
-                    requestHost,
-                    requestToBeSent.path(),
-                    isHttps ? "https" : "http",
-                    gatewayHost,
-                    newPath,
-                    requestHost,
-                    gatewayHost,
-                    gatewayHost,
-                    domainConfig.getStrategy()
-                ));
-
-                return RequestToBeSentAction.continueWith(modifiedRequest);
-
-            } catch (MalformedURLException e) {
-                logging.logToError("Invalid AWS IP Rotator gateway URL: " + e.getMessage());
-                return RequestToBeSentAction.continueWith(requestToBeSent);
+        private boolean canAnswerRequests() {
+            try {
+                RequestToBeSentAction.class.getMethod("spoof", HttpResponse.class);
+                return true;
+            } catch (NoSuchMethodException | LinkageError e) {
+                logging.logToError(OLD_BURP);
+                return false;
             }
         }
 

@@ -26,6 +26,8 @@ class GatewayInventoryTest {
     private static final String REGION = "us-east-1";
     private static final String SECRET = "sensitive-fixture-not-for-output";
     private static final String BASE = "https://inventory.example:8443/Case%2Fpath";
+    // The name the rotator gives a gateway for BASE: aws_ip_rotator_ and the host with dots as underscores.
+    private static final String NAME = "aws_ip_rotator_inventory_example";
     private final Rest rest = new Rest();
     private final V2 v2 = new V2();
     private final GatewayInventory inventory = new GatewayInventory(Region.US_EAST_1,
@@ -108,13 +110,15 @@ class GatewayInventoryTest {
         assertEquals(1, v2.closed);
     }
 
-    @Test void filteredPageKeepsUnknownRowsAndContinuationEvenWhenNamesAreMisleading() {
+    @Test void filteredPageInspectsOnlyApisNamedForTheTargetAndKeepsUnknownRowsAndContinuation() {
         rest.list = req -> {
             assertNull(req.position());
-            return GetRestApisResponse.builder().items(api("a", "ordinary"), api("b", "aws_ip_rotator_inventory"),
-                    api("c", "restricted")).position("more").build();
+            assertEquals(500, req.limit());
+            return GetRestApisResponse.builder().items(api("a", NAME), api("b", "aws_ip_rotator_inventory"),
+                    api("c", NAME.toUpperCase()), api("d", NAME), api("e", "ordinary")).position("more").build();
         };
         rest.resources = req -> {
+            assertTrue(Set.of("a", "c", "d").contains(req.restApiId()), "Only APIs named for the target are inspected");
             if (req.restApiId().equals("c")) throw denied();
             if (req.position() == null) return GetResourcesResponse.builder().items(root()).position("resource-2").build();
             assertEquals("resource-2", req.position());
@@ -156,7 +160,7 @@ class GatewayInventoryTest {
 
     @ParameterizedTest @CsvSource({"https,443", "http,80"})
     void implicitAndExplicitDefaultPortsAreEquivalent(String scheme, int port) {
-        oneProxy();
+        oneProxy("aws_ip_rotator_example_org");
         String endpoint = scheme + "://example.org";
         rest.integration = req -> integration(endpoint + ":" + port + "/Base/{proxy}");
         assertEquals(1, items(list("REST", null, endpoint + "/Base")).size());
@@ -219,8 +223,9 @@ class GatewayInventoryTest {
         assertEquals(1, v2.closed);
     }
 
-    private void oneProxy() {
-        rest.list = req -> GetRestApisResponse.builder().items(api("ordinary-id", "not a rotator name")).build();
+    private void oneProxy() { oneProxy(NAME); }
+    private void oneProxy(String name) {
+        rest.list = req -> GetRestApisResponse.builder().items(api("ordinary-id", name)).build();
         rest.resources = req -> GetResourcesResponse.builder().items(proxy()).build();
     }
     private void assertNoMatch() {

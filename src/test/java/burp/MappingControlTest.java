@@ -64,13 +64,13 @@ class MappingControlTest {
         });
         assertFalse(MappingPreference.read(store.getChildObject("domain_1")));
         assertTrue(MappingPreference.read(store.getChildObject("domain_0")));
-        assertNull(a.getNextGatewayUrl()); assertNotNull(z.getNextGatewayUrl());
+        assertFalse(a.isEffective(true)); assertTrue(z.isEffective(true));
         assertEquals(1, a.getGatewayCount());
         permit();
         assertFalse(first().get("enabled").getAsBoolean());
         assertEquals("APPLIED", change(true));
         assertTrue(MappingPreference.read(alpha)); assertEquals(true, table.getValueAt(1, 3));
-        assertNotNull(a.getNextGatewayUrl());
+        assertTrue(a.isEffective(true));
     }
 
     @Test void inventorySeparatesMasterPreferenceAndMissingGateways() {

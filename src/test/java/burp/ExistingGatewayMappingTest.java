@@ -1,0 +1,199 @@
+package burp;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.*;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** create_aws_gateways with addToDomainMapping, in an account that already holds gateways for the target. */
+class ExistingGatewayMappingTest {
+    private static final String TARGET = "https://target.example/base";
+    private static final String TARGET_NAME = "aws_ip_rotator_target_example";
+    private static final String DOMAIN = "target.example";
+    private static final String US = "us-east-1", EU = "eu-west-1";
+
+    // Per region: the REST APIs AWS lists. Per API ID: its /{proxy+} backend and its stages.
+    private final Map<String, List<RestApi>> apis = new ConcurrentHashMap<>();
+    private final Map<String, String> backends = new ConcurrentHashMap<>();
+    private final Map<String, List<String>> stages = new ConcurrentHashMap<>();
+    private final List<String> creates = Collections.synchronizedList(new ArrayList<>());
+    private final Map<String, DomainConfig> domains = new LinkedHashMap<>();
+    private final List<String> stageReads = Collections.synchronizedList(new ArrayList<>());
+    private boolean master = true;
+    private final GatewayInventory inventory = new GatewayInventory(Region.US_EAST_1, r -> new Account(r.id()),
+            r -> fail("V2 is never read"));
+
+    @Test void everyRegionExistingStillBuildsTheMapping() {
+        existing(US, "east1", "prod");
+        existing(EU, "west1", "v1");
+
+        var out = create(US, EU);
+
+        assertEquals("EXISTS", result(out, 0).get("status").getAsString());
+        assertEquals("EXISTS", result(out, 1).get("status").getAsString());
+        assertTrue(creates.isEmpty());
+        var mapping = out.getAsJsonObject("mapping");
+        assertEquals(DOMAIN, mapping.get("domain").getAsString());
+        assertEquals(2, mapping.get("added").getAsInt());
+        assertEquals(2, mapping.get("gatewayCount").getAsInt());
+        assertTrue(mapping.get("enabled").getAsBoolean());
+        assertTrue(mapping.get("effective").getAsBoolean());
+        assertEquals(List.of("https://east1.execute-api.us-east-1.amazonaws.com/prod",
+                "https://west1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @Test void createdAndExistingRegionsBothJoinTheMapping() {
+        existing(US, "east1", "prod");
+
+        var out = create(EU, US);
+
+        assertEquals("CREATED", result(out, 0).get("status").getAsString());
+        assertEquals("EXISTS", result(out, 1).get("status").getAsString());
+        assertEquals(List.of(EU), creates);
+        assertEquals(2, out.getAsJsonObject("mapping").get("added").getAsInt());
+        assertEquals(List.of("https://neweuwest1.execute-api.eu-west-1.amazonaws.com/v1",
+                "https://east1.execute-api.us-east-1.amazonaws.com/prod"), mappedUrls());
+    }
+
+    @Test void runningTheSameCallAgainAddsNothing() {
+        existing(US, "east1", "prod");
+        create(EU, US);
+
+        var again = create(EU, US);
+
+        assertEquals("EXISTS", result(again, 0).get("status").getAsString());
+        assertEquals("EXISTS", result(again, 1).get("status").getAsString());
+        assertEquals(List.of(EU), creates);
+        var mapping = again.getAsJsonObject("mapping");
+        assertEquals(0, mapping.get("added").getAsInt());
+        assertEquals(2, mapping.get("gatewayCount").getAsInt());
+        assertEquals(2, mappedUrls().size());
+    }
+
+    @Test void existingGatewayWithoutADeployedStageIsLeftOut() {
+        var held = new DomainConfig(DOMAIN);
+        held.addGateway(new GatewayConfig("https://held.execute-api.ap-south-1.amazonaws.com/v1", "ap-south-1"));
+        domains.put(DOMAIN, held);
+        existing(US, "east1", "prod");
+        existing(EU, "undeployed");
+
+        var out = create(US, EU);
+
+        assertEquals("EXISTS", result(out, 1).get("status").getAsString());
+        assertEquals("[\"undeployed\"]", result(out, 1).get("apiIds").toString());
+        var mapping = out.getAsJsonObject("mapping");
+        assertEquals(1, mapping.get("added").getAsInt());
+        assertEquals(2, mapping.get("gatewayCount").getAsInt());
+        assertEquals(List.of("https://held.execute-api.ap-south-1.amazonaws.com/v1",
+                "https://east1.execute-api.us-east-1.amazonaws.com/prod"), mappedUrls());
+    }
+
+    @Test void regionWithSeveralGatewaysAddsExactlyOneThatIsDeployed() {
+        existing(US, "undeployed");
+        existing(US, "second", "v1");
+        existing(US, "third", "v2");
+
+        var out = create(US);
+
+        assertEquals("[\"undeployed\",\"second\",\"third\"]", result(out, 0).get("apiIds").toString());
+        assertEquals(1, out.getAsJsonObject("mapping").get("added").getAsInt());
+        assertEquals(List.of("https://second.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+        assertEquals(0, create(US).getAsJsonObject("mapping").get("added").getAsInt());
+    }
+
+    @Test void masterSwitchOffStaysOffAndTheNewMappingIsNotEffective() {
+        existing(US, "east1", "prod");
+        master = false;
+
+        var mapping = create(US).getAsJsonObject("mapping");
+
+        assertEquals(1, mapping.get("added").getAsInt());
+        assertTrue(mapping.get("enabled").getAsBoolean());
+        assertFalse(mapping.get("effective").getAsBoolean());
+        assertFalse(master);
+    }
+
+    @Test void existingGatewayWhoseStagesCannotBeReadIsLeftOut() {
+        existing(US, "east1", "prod");
+        existing(EU, "unreadable", "v1");
+        stages.remove("unreadable");
+
+        var out = create(US, EU);
+
+        assertEquals("EXISTS", result(out, 1).get("status").getAsString());
+        assertEquals(1, out.getAsJsonObject("mapping").get("added").getAsInt());
+        assertEquals(List.of("https://east1.execute-api.us-east-1.amazonaws.com/prod"), mappedUrls());
+    }
+
+    @Test void withoutAddToDomainMappingNoStageIsRead() {
+        existing(US, "east1", "prod");
+
+        var out = create(false, US);
+
+        assertEquals("EXISTS", result(out, 0).get("status").getAsString());
+        assertFalse(out.has("mapping"));
+        assertTrue(stageReads.isEmpty());
+        assertTrue(domains.isEmpty());
+    }
+
+    private JsonObject create(String... regions) { return create(true, regions); }
+
+    private JsonObject create(boolean addToMapping, String... regions) {
+        var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
+            creates.add(r);
+            String id = "new" + r.replace("-", "");
+            existing(r, id, s);
+            return new GatewayCreation.DeployedGateway(r, id, "https://" + id + ".execute-api." + r + ".amazonaws.com/" + s + "/");
+        }, (t, gateways, active) -> MappingAddition.add(domains, t, gateways, master).toJson(), () -> true);
+        return JsonParser.parseString(creation.create(TARGET, "v1", regions, addToMapping, () -> true)).getAsJsonObject();
+    }
+
+    private void existing(String region, String id, String... stageNames) {
+        List<RestApi> list = new ArrayList<>(apis.getOrDefault(region, List.of()));
+        list.add(RestApi.builder().id(id).name(TARGET_NAME).createdDate(Instant.EPOCH).build());
+        apis.put(region, list);
+        backends.put(id, TARGET + "/{proxy}");
+        stages.put(id, List.of(stageNames));
+    }
+
+    private List<String> mappedUrls() {
+        return domains.get(DOMAIN).getGateways().stream().map(GatewayConfig::getGatewayUrl).toList();
+    }
+
+    private static JsonObject result(JsonObject out, int i) { return out.getAsJsonArray("results").get(i).getAsJsonObject(); }
+
+    private class Account implements ApiGatewayClient {
+        private final String region;
+        Account(String region) { this.region = region; }
+        public GetRestApisResponse getRestApis(GetRestApisRequest req) {
+            return GetRestApisResponse.builder().items(apis.getOrDefault(region, List.of())).build();
+        }
+        public GetResourcesResponse getResources(GetResourcesRequest req) {
+            return GetResourcesResponse.builder().items(Resource.builder().id("root").path("/").build(),
+                    Resource.builder().id("proxy-id").path("/{proxy+}").build()).build();
+        }
+        public GetIntegrationResponse getIntegration(GetIntegrationRequest req) {
+            return GetIntegrationResponse.builder().type(IntegrationType.HTTP_PROXY).uri(backends.get(req.restApiId())).build();
+        }
+        public GetStagesResponse getStages(GetStagesRequest req) {
+            stageReads.add(req.restApiId());
+            if (!stages.containsKey(req.restApiId())) throw TooManyRequestsException.builder().statusCode(429).build();
+            var items = stages.get(req.restApiId()).stream().map(s -> Stage.builder().stageName(s).build()).toList();
+            return GetStagesResponse.builder().item(items).build();
+        }
+        public String serviceName() { return "test"; }
+        public void close() { }
+    }
+}

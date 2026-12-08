@@ -1,8 +1,11 @@
 package burp;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -30,20 +33,30 @@ public class DomainConfig {
         }
     }
 
+    /** The mapping of host, whatever the case of its key or of host, or null when there is none. */
+    static Map.Entry<String, DomainConfig> find(Map<String, DomainConfig> mappings, String host) {
+        for (Map.Entry<String, DomainConfig> entry : mappings.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(host)) return entry;
+        }
+        return null;
+    }
+
     private final String domain;
     private volatile boolean enabled = true;
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
     public boolean isEffective(boolean masterEnabled) { return masterEnabled && enabled && !gateways.isEmpty(); }
-    private final List<GatewayConfig> gateways;
-    private RotationStrategy strategy;
+    // Edited on Swing's event thread (UI, MCP, project load) while Burp's request threads read it: a copy-on-write list
+    // gives readers a consistent snapshot without locking, and edits never fail a request in flight.
+    private final CopyOnWriteArrayList<GatewayConfig> gateways;
+    private volatile RotationStrategy strategy;
     private final AtomicInteger roundRobinIndex;
     private final Random random;
 
     public DomainConfig(String domain) {
         this.domain = domain;
-        this.gateways = new ArrayList<>();
+        this.gateways = new CopyOnWriteArrayList<>();
         this.strategy = RotationStrategy.ROUND_ROBIN;
         this.roundRobinIndex = new AtomicInteger(0);
         this.random = new Random();
@@ -53,14 +66,13 @@ public class DomainConfig {
         return domain;
     }
 
+    /** A snapshot of the gateways: later edits of the mapping don't change it. */
     public List<GatewayConfig> getGateways() {
         return new ArrayList<>(gateways);
     }
 
     public void addGateway(GatewayConfig gateway) {
-        if (!gateways.contains(gateway)) {
-            gateways.add(gateway);
-        }
+        gateways.addIfAbsent(gateway);
     }
 
     public void removeGateway(GatewayConfig gateway) {
@@ -84,59 +96,41 @@ public class DomainConfig {
     }
 
     /**
-     * Get the next gateway URL based on the rotation strategy
+     * Picks a gateway from {@code gateways}, a snapshot taken with {@link #getGateways()}, by this mapping's strategy,
+     * skipping those in {@code tried}. Returns null when none is left.
      */
-    public String getNextGatewayUrl() {
-        if (!enabled || gateways.isEmpty()) {
-            return null;
-        }
-
-        if (gateways.size() == 1) {
-            return gateways.get(0).getGatewayUrl();
-        }
-
-        switch (strategy) {
-            case ROUND_ROBIN:
-                return getRoundRobinGateway();
-            case RANDOM:
-                return getRandomGateway();
-            case WEIGHTED:
-                return getWeightedRandomGateway();
-            default:
-                return gateways.get(0).getGatewayUrl();
-        }
-    }
-
-    private String getRoundRobinGateway() {
-        int index = roundRobinIndex.getAndUpdate(i -> (i + 1) % gateways.size());
-        return gateways.get(index).getGatewayUrl();
-    }
-
-    private String getRandomGateway() {
-        int index = random.nextInt(gateways.size());
-        return gateways.get(index).getGatewayUrl();
-    }
-
-    private String getWeightedRandomGateway() {
-        // Calculate total weight
-        int totalWeight = gateways.stream()
-                .mapToInt(GatewayConfig::getWeight)
-                .sum();
-
-        // Pick a random number between 0 and totalWeight
-        int randomValue = random.nextInt(totalWeight);
-
-        // Find which gateway this falls into
-        int cumulativeWeight = 0;
+    public GatewayConfig chooseGateway(List<GatewayConfig> gateways, Collection<GatewayConfig> tried) {
+        List<GatewayConfig> candidates = new ArrayList<>();
         for (GatewayConfig gateway : gateways) {
-            cumulativeWeight += gateway.getWeight();
-            if (randomValue < cumulativeWeight) {
-                return gateway.getGatewayUrl();
-            }
+            if (gateway != null && !tried.contains(gateway)) candidates.add(gateway);
         }
+        if (candidates.isEmpty()) return null;
+        switch (strategy) {
+            case RANDOM:
+                return candidates.get(random.nextInt(candidates.size()));
+            case WEIGHTED:
+                return weightedRandom(candidates);
+            case ROUND_ROBIN:
+            default:
+                // Walk on from the strategy's next position, so a retry takes the next untried gateway in turn.
+                int start = Math.floorMod(roundRobinIndex.getAndIncrement(), gateways.size());
+                for (int i = 0; i < gateways.size(); i++) {
+                    GatewayConfig gateway = gateways.get((start + i) % gateways.size());
+                    if (gateway != null && !tried.contains(gateway)) return gateway;
+                }
+                return candidates.get(0);
+        }
+    }
 
-        // Fallback (shouldn't reach here)
-        return gateways.get(0).getGatewayUrl();
+    private GatewayConfig weightedRandom(List<GatewayConfig> candidates) {
+        int totalWeight = candidates.stream().mapToInt(GatewayConfig::getWeight).sum();
+        int randomValue = random.nextInt(totalWeight);
+        int cumulativeWeight = 0;
+        for (GatewayConfig gateway : candidates) {
+            cumulativeWeight += gateway.getWeight();
+            if (randomValue < cumulativeWeight) return gateway;
+        }
+        return candidates.get(0);
     }
 
     /**

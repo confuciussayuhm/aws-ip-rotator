@@ -24,6 +24,7 @@ Inspired by [fireprox](https://github.com/ustayready/fireprox) by [@ustayready](
 - Multiple simultaneous target domains, each with independent routing
 - Optional `X-Original-Host` header for debugging
 - Master enable/disable switch for instant kill
+- Each rotated request goes upstream in the client's own HTTP version (see [How rotated requests are sent](#how-rotated-requests-are-sent))
 
 **Context Menu (right-click)**
 - **Send to AWS IP Rotator > Create Gateways** — extract domains from selected requests, bulk-create gateways across regions, and auto-configure domain mappings
@@ -36,7 +37,9 @@ Inspired by [fireprox](https://github.com/ustayready/fireprox) by [@ustayready](
 
 1. **Java 17+**
 2. **Maven** (build from source)
-3. **Burp Suite** Professional or Community
+3. **Burp Suite** Professional or Community, **2026.4 or later** for the send, retry and 502 described in
+   [How rotated requests are sent](#how-rotated-requests-are-sent). The extension is built against montoya-api 2026.7.
+   It still loads on an older Burp, with less (see the end of that section).
 4. **AWS IAM user** with `apigateway:*` permissions (or scoped GET/POST/PUT/DELETE/PATCH)
 
 ## Building
@@ -71,11 +74,11 @@ Click **Test Connection to AWS** to validate. Credentials are not stored by the 
 
 Load the matching `burp-mcp-server` extension in the **same Burp instance**. After a successful AWS connection, select **Allow MCP gateway inventory, creation and cleanup** in AWS Configuration. MCP calls then act directly, with no prompt in Burp. Reconnecting clears this opt-in. This uses the existing Burp MCP listener and an in-process JMX bean; no second port or AWS credentials in the MCP client are needed. Keep the listener on loopback, restrict who can access it, and do not expose the JVM management server to untrusted clients. API names and IDs are account data.
 
-1. **Inventory:** `list_aws_gateway_regions` returns the SDK-supported regions in the connected partition, by API family. For `list_aws_gateways`, request each family (`REST` or `V2`, which covers HTTP and WebSocket APIs) in each returned region and follow `nextPosition` until null. This is AWS inventory, not the local domain-mapping list. `ERROR` and `PARTIAL` mean coverage is incomplete; an inaccessible or disabled region is not an empty region.
-2. **Rotator gateways:** `list_rotator_gateways` lists every rotator gateway in the account across the 16 regions of the Create Gateway form (or the `regions` you pass), with each one's backend `targetUrl` and `proxyUrl`. Pass `targetUrl` to check whether a gateway already exists for an endpoint. A rotator gateway is any REST API with the shape this extension creates (the same rule as the AWS Gateways table), whoever created it and from whichever Burp project. Only `complete: true` means every region was read in full; a `PARTIAL`, `ERROR` or `TIMEOUT` region is not an empty one. No request is sent to the backend URL.
+1. **Inventory:** `list_aws_gateway_regions` returns the SDK-supported regions in the connected partition, by API family. For `list_aws_gateways`, request each family (`REST` or `V2`, which covers HTTP and WebSocket APIs) in each returned region and follow `nextPosition` until null. This is AWS inventory, not the local domain-mapping list. A `targetUrl` filter (REST only) matches gateways by the rotator's naming: a filtered page covers up to 500 APIs and keeps only those named `aws_ip_rotator_<host with dots as underscores>` whose backend is that URL, so it stays fast however many other APIs the account holds. A gateway renamed, or made by another tool under another name, is not found by `targetUrl`; list without it to see every API. `ERROR` and `PARTIAL` mean coverage is incomplete; an inaccessible or disabled region is not an empty region.
+2. **Rotator gateways:** `list_rotator_gateways` lists every rotator gateway in the account across the 16 regions of the Create Gateway form (or the `regions` you pass), with each one's backend `targetUrl` and `proxyUrl`. Pass `targetUrl` to check whether a gateway already exists for an endpoint. `targetUrl` matches gateways by the rotator's naming, like the check before creation: only APIs named `aws_ip_rotator_<host with dots as underscores>` are read and kept when their backend is that URL, so a region full of other APIs costs one inventory read. A gateway renamed, or made by another tool under another name, is found only by listing without `targetUrl`. A rotator gateway is any REST API with the shape this extension creates (the same rule as the AWS Gateways table), whoever created it and from whichever Burp project. Only `complete: true` means every region was read in full; a `PARTIAL`, `ERROR` or `TIMEOUT` region is not an empty one. No request is sent to the backend URL.
 3. **Cleanup:** `delete_aws_gateways` takes 1 to 500 `{region, apiId}` pairs, so it can delete all rotator gateways or only some, and deletes them directly. It deletes each entire REST API, **including all stages**, not just a Burp table entry. Any other kind of API is refused (`REFUSED`, `NotARotatorGateway`); one that is already gone is reported `NOT_FOUND` and its table row is cleared. If a Burp domain mapping uses a gateway, deleting it also needs **mapping access** in the Domain Mappings tab, and the gateway is removed from those mappings. AWS allows about one REST API deletion every 30 seconds per region, so regions run in parallel and a large batch takes minutes: the call returns within 25 seconds, and `get_aws_gateway_deletion_progress` follows the run to `COMPLETE`. Check for custom domains and other consumers yourself. V2 APIs are inventory-only.
 
-4. **Create:** `create_aws_gateways` takes one `targetUrl`, `regions` (one or more distinct regions from the Create Gateway form), optional `stageName` (default `v1`) and optional `addToDomainMapping` (default `false`). It creates the gateways directly, with no dialog. In each region it first reads the API list, 500 at a time, and inspects only the APIs named as this extension names a gateway for that host (`aws_ip_rotator_<host with dots as underscores>`), so the check stays fast however many other APIs the account holds. One whose backend is the same URL returns `EXISTS` with its API IDs and nothing is created; a gateway for the same URL made by another tool under another name is not detected. An incomplete read returns `UNVERIFIED` and nothing is created; otherwise it creates and returns `CREATED` with the API ID and proxy URL, or `FAILED` with the AWS error code. A `FAILED` entry with an API ID is an API whose stage did not deploy; delete it with step 3. The check is a point-in-time read, not an AWS uniqueness guarantee. New gateways appear in the AWS Gateways table. With `addToDomainMapping: true`, the created gateways are added to the target host's mapping (a new mapping starts enabled); this also needs **mapping access** in the Domain Mappings tab and is refused before any AWS call without it. The master switch is never changed. Only one creation runs at a time. The call returns within 25 seconds with `state` `RUNNING` or `COMPLETE`, `completed` out of `total` regions, and each region's status (`QUEUED`, `CHECKING` or `CREATING` while it runs). Creation continues in Burp after a `RUNNING` reply; follow it with `get_aws_gateway_creation_progress` until `COMPLETE`.
+4. **Create:** `create_aws_gateways` takes one `targetUrl`, `regions` (one or more distinct regions from the Create Gateway form), optional `stageName` (default `v1`) and optional `addToDomainMapping` (default `false`). It creates the gateways directly, with no dialog. In each region it first reads the API list, 500 at a time, and inspects only the APIs named as this extension names a gateway for that host (`aws_ip_rotator_<host with dots as underscores>`), so the check stays fast however many other APIs the account holds. One whose backend is the same URL returns `EXISTS` with its API IDs and nothing is created; a gateway for the same URL made by another tool under another name is not detected. An incomplete read returns `UNVERIFIED` and nothing is created; otherwise it creates and returns `CREATED` with the API ID and proxy URL, or `FAILED` with the AWS error code. A `FAILED` entry with an API ID is an API whose stage did not deploy; delete it with step 3. The check is a point-in-time read, not an AWS uniqueness guarantee. New gateways appear in the AWS Gateways table. With `addToDomainMapping: true`, the target host's mapping gets one gateway in each requested region, whether the run created it or it already existed (a new mapping starts enabled). An `EXISTS` region contributes the first of its gateways that has a deployed stage, through that stage's URL, as a created one does; a region whose gateways have no stage is left out. A gateway already in the mapping is not added again, so `mapping.added` counts only new ones and running the same call twice adds 0; `mapping.gatewayCount` is what the mapping holds. This also needs **mapping access** in the Domain Mappings tab and is refused before any AWS call without it. The master switch is never changed. Only one creation runs at a time. The call returns within 25 seconds with `state` `RUNNING` or `COMPLETE`, `completed` out of `total` regions, and each region's status (`QUEUED`, `CHECKING` or `CREATING` while it runs). Creation continues in Burp after a `RUNNING` reply; follow it with `get_aws_gateway_creation_progress` until `COMPLETE`.
 
 5. **Test:** `test_aws_gateways` sends one `GET` (or `HEAD`) through each of 1 to 32 `gatewayUrls`, all at once, with an optional `path` appended to the stage path as real rotated traffic is, and optional `headers` (up to 20 `"Name: value"` lines, such as a cookie; only their names are echoed back). Each gateway reports `RESPONDED` (the target answered; its HTTP status, timing and the start of the body, plus `targetAwsError` when the target is itself an API Gateway that answered with an error), `AWS_ERROR` (the rotator gateway answered itself, with its error type) or `NO_RESPONSE`. It can also test every gateway of a domain mapping by `domain`, which needs **mapping access** instead. The test ignores the master switch and mapping state, changes nothing, and its requests show in Burp's Logger.
 
@@ -125,10 +128,66 @@ Send a request to a configured domain. In the extension output log you'll see:
   Original: https://api.example.com/v1/users
   Gateway:  https://abc123.execute-api.us-east-1.amazonaws.com/v1/v1/users
   Host Header: api.example.com -> abc123.execute-api.us-east-1.amazonaws.com
-  Strategy: Round Robin
+  SNI: abc123.execute-api.us-east-1.amazonaws.com (auto-set by Montoya API)
+  HTTP version: HTTP/1.1 (as the client sent it)
+  Strategy: ROUND ROBIN
 ```
 
 The extension rewrites the host, path, Host header, and SNI automatically. Original paths and query parameters are preserved.
+
+## How rotated requests are sent
+
+The extension sends each rotated request to the gateway itself and answers the client with the gateway's response.
+
+- **HTTP version:** the request goes to API Gateway in the HTTP version the client used: HTTP/1.1 (or HTTP/1.0) as
+  HTTP/1.1, HTTP/2 as HTTP/2. Burp's project option *HTTP > HTTP/2 > Default to HTTP/2 if the server supports it* does
+  not change this, so there is no setting to adjust, and HTTP/1.1-only tools (curl `--http1.1`, ffuf, sqlmap, scripted
+  clients) read rotated responses just as browsers do.
+- **Retry on another gateway:** when the chosen gateway gives no answer, the request is sent again through another
+  gateway of the same domain mapping, chosen by the mapping's strategy and never one already tried, up to 3 gateways
+  in all (fewer when the mapping has fewer). "No answer" means the send failed (a connection error, no response within
+  60 seconds, or a gateway URL that cannot be used) or, through an `execute-api` stage URL, what came back did not
+  come through API Gateway. Every response from API Gateway carries its request id (`x-amzn-RequestId` from a REST
+  API, `apigw-requestid` from an HTTP API), so a response without one, such as Burp's own "An unknown error
+  occurred." page with status 200, counts as a failed attempt.
+- **Gateway responses are final:** any response that came through API Gateway, a 4xx or 5xx included, is passed to
+  the client unchanged and never retried, because the target may already have acted on the request.
+- **502 when every attempt fails:** the client gets `502 Bad Gateway` in its own HTTP version, as `text/plain`,
+  naming each gateway tried as API id (region) with its error:
+
+  ```
+  AWS IP Rotator could not get a response through an API Gateway for this request.
+  Gateways tried:
+  - abc123defg (us-east-1): java.net.SocketException: Connection reset
+  - xyz789hijk (eu-west-1): not an API Gateway response
+  See Extensions > AWS IP Rotator > Errors in Burp.
+  ```
+
+  It is never a 200, and the request is never sent un-rotated to the target, even when the mapping has no gateway
+  left to use at that moment.
+- **Where failures are logged:** each failed attempt is one line in **Extensions > AWS IP Rotator > Errors** with the
+  domain, the attempt (for example `attempt 1/3`), the gateway's API id and region, the cause (the exception's class
+  and message, `no response`, or `not an API Gateway response`), the gateway URL, and whether the request was retried
+  or the client got 502.
+- **Gateway URLs** are normally the `execute-api` stage URLs the extension creates
+  (`https://<api-id>.execute-api.<region>.amazonaws.com/<stage>`). Through any other URL (a custom domain name, an
+  HTTP API's default stage, another proxy) the request-id check does not apply: any response is the answer and is
+  relayed, never retried.
+- **Redirects** from the gateway are passed to the client, not followed.
+- **Where it shows in Burp:** the request to the gateway appears in Logger as a request from Extensions.
+- Requests to a rotator gateway itself (the extension's own sends, and gateway tests) are never rotated again, even if
+  the gateway's host is added as a domain mapping.
+
+This needs **Burp 2026.4 or later**, the first release that lets an extension answer a request (the extension is
+built against montoya-api 2026.7). On an older Burp the extension logs a warning at load and hands each rewritten
+request back to Burp to send, as earlier versions did:
+
+- Burp picks the upstream HTTP version itself: with its upstream HTTP/2 option on (the default), HTTP/1.1 clients get
+  an unreadable `HTTP/2` response from rotated domains, so turn that option off in each project on an older Burp.
+- The extension never sees the outcome, so a failed send is neither retried nor answered with the rotator's 502; the
+  client gets whatever Burp makes of the failure, often its own "An unknown error occurred." page.
+- A request whose mapping has no usable gateway is sent to `aws-ip-rotator.invalid`, a name that never resolves, so it
+  never reaches its target un-rotated. Burp answers it with its own error page instead of the 502.
 
 ## Stage Name Security
 
@@ -151,6 +210,8 @@ Use neutral names instead: `v1`, `v2`, `release`, `alpha`, `beta`, `stable`. Sta
 **AWS connection fails** — Confirm IAM permissions (`apigateway:*`), verify credentials, and try explicit Access Key & Secret if default credentials aren't working.
 
 **Stage name rejected** — The name is on the blacklist. Use `v1`, `v2`, `release`, `alpha`, or similar neutral names.
+
+**502 Bad Gateway from AWS IP Rotator** — No gateway tried gave an answer. The body lists each gateway tried and its error, and **Extensions > AWS IP Rotator > Errors** has one line per attempt. Errors that keep naming the same gateway point to that gateway: test it with `test_aws_gateways` or remove it from the mapping. Errors spread over every gateway point to the network path from Burp (an upstream proxy, connection limits).
 
 **403 from AWS** — Refresh the gateway list to confirm it still exists. Check AWS API Gateway quotas (600 per region default). Verify the gateway wasn't deleted from the AWS console.
 

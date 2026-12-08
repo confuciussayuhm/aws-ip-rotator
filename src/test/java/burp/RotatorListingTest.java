@@ -64,14 +64,17 @@ class RotatorListingTest {
         assertFalse(result.toString().contains(SECRET));
     }
 
-    @Test void targetFilterKeepsOnlyGatewaysForThatBackend() {
-        apis.put("us-east-1", List.of(api("a", "x"), api("b", "y")));
+    @Test void targetFilterKeepsOnlyGatewaysNamedForThatTargetWithThatBackend() {
+        apis.put("us-east-1", List.of(api("a", "aws_ip_rotator_target_example"), api("b", "aws_ip_rotator_target_example"),
+                api("renamed", "x")));
         shape.put("a", "https://target.example/{proxy}");
         shape.put("b", "https://elsewhere.example/{proxy}");
+        shape.put("renamed", "https://target.example/{proxy}");
         var result = rotators(new String[]{"us-east-1"}, "HTTPS://TARGET.example:443/");
         assertEquals(List.of("us-east-1"), List.copyOf(opened));
         assertEquals(1, gateways(result).size());
         assertEquals("a", gateways(result).get(0).getAsJsonObject().get("apiId").getAsString());
+        assertEquals(Set.of("a", "b"), inspected, "A gateway under another name is not found by target");
     }
 
     @Test void readsEveryPageOfARegion() {
