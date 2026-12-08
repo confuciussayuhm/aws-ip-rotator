@@ -72,17 +72,17 @@ final class AwsSession {
     }
 
     /**
-     * Test Connection to AWS: connects with login on the caller's thread. When it connects, the project saves login in
-     * place of the one it held, and the "Allow MCP gateway inventory, creation and cleanup" box it saved is cleared, as
-     * reconnecting clears that opt-in. When it fails, nothing saved changes.
+     * Test Connection to AWS: connects with login on the caller's thread. The "Allow MCP gateway inventory, creation and
+     * cleanup" box the project saved is cleared first, whether or not it connects, as the tab clears that box. When it
+     * connects, the project saves login in place of the one it held; when it fails, the saved login stays.
      *
      * @throws Exception saying why it could not connect
      */
     AwsIpRotatorManager test(AwsLogin login) throws Exception {
         tested = true;
+        settings.saveGatewayAdministration(false);
         AwsIpRotatorManager manager = aws.connect(login);
         settings.saveLogin(login);
-        settings.saveGatewayAdministration(false);
         return manager;
     }
 

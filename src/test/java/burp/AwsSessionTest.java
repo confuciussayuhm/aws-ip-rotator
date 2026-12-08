@@ -97,6 +97,17 @@ class AwsSessionTest {
         assertEquals(saved, settings.login());
     }
 
+    @Test void aFailedTestConnectionClearsTheSavedGatewayBoxAsTheTabDoes() {
+        settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
+        settings.saveGatewayAdministration(true);
+        AwsSession session = session(login -> { throw new IllegalStateException("The config profile (typo) could not be found"); });
+
+        assertThrows(IllegalStateException.class, () -> session.test(AwsLogin.profile("typo", "us-east-1")));
+
+        assertFalse(settings.gatewayAdministration(),
+                "Test Connection unticks the box whether or not it connects, so the project must not tick it again on open");
+    }
+
     @Test void aSuccessfulTestConnectionSavesItsLoginAndClearsTheSavedGatewayBox() throws Exception {
         settings.saveLogin(AwsLogin.accessKey("AKIAEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "eu-west-2"));
         settings.saveGatewayAdministration(true);
