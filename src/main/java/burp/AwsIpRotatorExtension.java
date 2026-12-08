@@ -851,8 +851,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
             if (viewRow >= 0) {
                 // Convert view row to model row (important when table is sorted)
                 int modelRow = gatewaysTable.convertRowIndexToModel(viewRow);
-                String apiId = (String) gatewaysTableModel.getValueAt(modelRow, 0);
-                updateGateway(apiId);
+                // The Region column names the region the listing found the API in, so the update reaches it there
+                updateGateway(new GatewayCleanup.Resource((String) gatewaysTableModel.getValueAt(modelRow, 4),
+                        (String) gatewaysTableModel.getValueAt(modelRow, 0)));
             } else {
                 JOptionPane.showMessageDialog(mainPanel,
                     "Please select a gateway to update",
@@ -2255,10 +2256,13 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
-     * Update a gateway (non-blocking)
+     * Update Gateway: points api at a new target in its own region and deploys its stages, off the event thread. On
+     * success a gateway moved to another host leaves the mappings for other hosts; on failure the dialog names the
+     * step that failed, and the AWS Gateways table keeps the target the stages still serve.
      */
-    private void updateGateway(String apiId) {
-        if (awsManager == null) {
+    private void updateGateway(GatewayCleanup.Resource api) {
+        var manager = awsManager;
+        if (manager == null) {
             return;
         }
 
@@ -2268,39 +2272,43 @@ public class AwsIpRotatorExtension implements BurpExtension {
             JOptionPane.PLAIN_MESSAGE);
 
         if (newTargetUrl != null && !newTargetUrl.trim().isEmpty()) {
-            Target target = acceptTargetUrl(newTargetUrl.trim());
-            if (target == null) return;
+            Target typed = acceptTargetUrl(newTargetUrl.trim());
+            if (typed == null) return;
             // A gateway is pointed at the whole host, as one is created for it
-            final String targetUrl = target.withoutPath().url();
-            final String dropped = droppedPath(target);
-            if (dropped != null) logging.logToOutput("Update Gateway " + apiId + ": " + dropped);
+            final Target target = typed.withoutPath();
+            final String dropped = droppedPath(typed);
+            if (dropped != null) logging.logToOutput("Update Gateway " + api.id() + ": " + dropped);
 
-            logging.logToOutput("Updating gateway " + apiId + " (background operation)...");
+            logging.logToOutput("Updating gateway " + api.id() + " in " + api.region() + " (background operation)...");
+            GatewayUpdate update = manager.gatewayUpdate();
 
-            // Use SwingWorker to update gateway in background
-            SwingWorker<Boolean, Void> worker = new SwingWorker<>() {
+            SwingWorker<GatewayUpdate.Result, Void> worker = new SwingWorker<>() {
                 @Override
-                protected Boolean doInBackground() {
-                    // This runs in background thread - won't freeze UI
-                    return awsManager.updateGateway(apiId, targetUrl);
+                protected GatewayUpdate.Result doInBackground() {
+                    return update.update(api, target);
                 }
 
                 @Override
                 protected void done() {
                     try {
-                        boolean success = get();
+                        GatewayUpdate.Result result = get();
 
-                        if (success) {
-                            logging.logToOutput("Updated gateway " + apiId + " to point to " + targetUrl);
+                        if (result.updated()) {
+                            logging.logToOutput(result.message());
+                            List<String> unmapped = unloaded ? List.of()
+                                    : mappingUpdates.retargeted(api, result.previousTarget(), target);
                             JOptionPane.showMessageDialog(mainPanel,
-                                "Gateway updated to point to " + targetUrl + "." + (dropped == null ? "" : "\n\n" + dropped),
+                                "Gateway updated to point to " + target.url() + ".\n\n" + result.message()
+                                    + (unmapped.isEmpty() ? "" : "\n\n" + String.join("\n", unmapped))
+                                    + (dropped == null ? "" : "\n\n" + dropped),
                                 "Success",
                                 JOptionPane.INFORMATION_MESSAGE);
                             refreshGatewayList();
                         } else {
+                            logging.logToError(result.message());
                             JOptionPane.showMessageDialog(mainPanel,
-                                "Failed to update gateway: " + awsManager.getLastError(),
-                                "Error",
+                                result.message(),
+                                "Update Gateway failed",
                                 JOptionPane.ERROR_MESSAGE);
                         }
                     } catch (Exception ex) {

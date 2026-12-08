@@ -497,61 +497,14 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Update a AWS IP Rotator gateway to point to a new URL
+     * Update Gateway for this connection's account. It reaches each REST API in the region the API lives in, through a
+     * client made with this connection's credentials, as gateway creation and deletion do.
      */
-    public boolean updateGateway(String apiId, String newTargetUrl) {
-        try {
-            // Remove trailing slash
-            if (newTargetUrl.endsWith("/")) {
-                newTargetUrl = newTargetUrl.substring(0, newTargetUrl.length() - 1);
-            }
-
-            String resourceId = getProxyResourceId(apiId);
-            if (resourceId == null) {
-                lastError = "Unable to find proxy resource for API";
-                return false;
-            }
-
-            UpdateIntegrationRequest request = UpdateIntegrationRequest.builder()
-                    .restApiId(apiId)
-                    .resourceId(resourceId)
-                    .httpMethod("ANY")
-                    .patchOperations(
-                            PatchOperation.builder()
-                                    .op(Op.REPLACE)
-                                    .path("/uri")
-                                    .value(newTargetUrl + "/{proxy}")
-                                    .build()
-                    )
-                    .build();
-
-            client.updateIntegration(request);
-            return true;
-        } catch (Exception e) {
-            lastError = "Failed to update gateway: " + e.getMessage();
-            return false;
-        }
-    }
-
-    /**
-     * Get the resource ID for the /{proxy+} path
-     */
-    private String getProxyResourceId(String apiId) {
-        try {
-            GetResourcesRequest request = GetResourcesRequest.builder()
-                    .restApiId(apiId)
-                    .build();
-            GetResourcesResponse response = client.getResources(request);
-
-            for (Resource resource : response.items()) {
-                if ("/{proxy+}".equals(resource.path())) {
-                    return resource.id();
-                }
-            }
-        } catch (Exception e) {
-            lastError = "Failed to get resource: " + e.getMessage();
-        }
-        return null;
+    GatewayUpdate gatewayUpdate() {
+        ApiGatewayClient initialized = client;
+        if (initialized == null) throw new IllegalStateException("AWS client not initialized");
+        var credentials = initialized.serviceClientConfiguration().credentialsProvider();
+        return new GatewayUpdate(region -> ApiGatewayClient.builder().region(region).credentialsProvider(credentials).build());
     }
 
     /**
