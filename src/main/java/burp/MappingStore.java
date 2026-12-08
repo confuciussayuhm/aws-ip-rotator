@@ -23,6 +23,12 @@ import java.util.function.Supplier;
  * Edited on Swing's event thread while Burp's request threads look mappings up, so the store is concurrent.
  */
 final class MappingStore {
+    /** What {@link DomainConfig#addGateway} asks for. Only the store makes one, after its refusals. */
+    static final class Admission {
+        private Admission() {}
+    }
+
+    private static final Admission ADMITTED = new Admission();
     private final ConcurrentSkipListMap<String, DomainConfig> mappings = new ConcurrentSkipListMap<>();
     private final Function<String, DomainConfig> newMapping;
 
@@ -79,7 +85,7 @@ final class MappingStore {
             throw new IllegalArgumentException(gateway.label() + " was made for " + target.pathAndWhy() + ". Update Gateway to "
                     + origin + " and add it again.");
         }
-        return ensure(host).addGateway(gateway);
+        return ensure(host).addGateway(gateway, ADMITTED);
     }
 
     /** Throws IllegalArgumentException naming why the rotator could not send a request to gatewayUrl. */
@@ -142,7 +148,7 @@ final class MappingStore {
             boolean first = spellings.isEmpty();
             spellings.add(host);
             DomainConfig mapping = ensure(host);
-            boolean enabled = MappingPreference.read(saved);
+            boolean enabled = savedEnabled(saved);
             mapping.setEnabled(first ? enabled : mapping.isEnabled() || enabled);
             String strategy = saved.getString("strategy");
             if (first && strategy != null) {
@@ -197,6 +203,33 @@ final class MappingStore {
             }
             project.setChildObject("domain_" + index++, saved);
         }
+    }
+
+    /** Whether a mapping's domain_ record says it is enabled. A record that says nothing is enabled. */
+    static boolean savedEnabled(PersistedObject saved) {
+        return !Boolean.FALSE.equals(saved.getBoolean("enabled"));
+    }
+
+    /**
+     * Sets the enabled flag on every domain_ record of the mapping's host, in whatever case each was saved: a project
+     * saved by an earlier version can hold several, and the next load merges them (see {@link #load}).
+     *
+     * @throws IllegalStateException when the project holds no record of the mapping; nothing is written
+     */
+    static void saveEnabled(PersistedObject project, DomainConfig mapping, boolean enabled) {
+        String name = name(mapping.getDomain());
+        boolean written = false;
+        for (String key : project.childObjectKeys()) {
+            if (!key.startsWith("domain_")) continue;
+            var saved = project.getChildObject(key);
+            String host = saved.getString("domain");
+            if (host != null && name.equals(name(host))) {
+                saved.setBoolean("enabled", enabled);
+                project.setChildObject(key, saved);
+                written = true;
+            }
+        }
+        if (!written) throw new IllegalStateException("No project record exists for this mapping. The change was not applied.");
     }
 
     /** The child objects whose keys start with prefix, in the order of the index that follows it. */

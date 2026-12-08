@@ -42,14 +42,28 @@ class GatewayDispatcherTest {
         return mapped(new MappingStore(), domain, gatewayUrls);
     }
 
-    /**
-     * Adds the domain's mapping to mappings. Its gateways go straight into the mapping, past the store's check, so a
-     * test can hand the dispatcher a gateway URL the store refuses.
-     */
+    /** Adds the domain's mapping to mappings, with the gateways through the store. */
     private static MappingStore mapped(MappingStore mappings, String domain, String... gatewayUrls) {
-        DomainConfig mapping = mappings.ensure(domain);
-        for (String url : gatewayUrls) mapping.addGateway(new GatewayConfig(url, url.contains(".eu-west-1.") ? "eu-west-1" : "us-east-1"));
+        mappings.ensure(domain);
+        for (String url : gatewayUrls) mappings.addGateway(domain, gateway(url));
         return mappings;
+    }
+
+    /**
+     * A store whose mapping for domain holds gateway URLs the store refuses, as a project saved by an older version
+     * could. Only a stand-in mapping holds them: the store is the one way a gateway enters a real one.
+     */
+    private static MappingStore mappedPastTheStore(String domain, String... gatewayUrls) {
+        List<GatewayConfig> gateways = java.util.Arrays.stream(gatewayUrls).map(GatewayDispatcherTest::gateway).toList();
+        var mappings = new MappingStore(name -> new DomainConfig(name) {
+            @Override public List<GatewayConfig> getGateways() { return new ArrayList<>(gateways); }
+        });
+        mappings.ensure(domain);
+        return mappings;
+    }
+
+    private static GatewayConfig gateway(String url) {
+        return new GatewayConfig(url, url.contains(".eu-west-1.") ? "eu-west-1" : "us-east-1");
     }
 
     private GatewayDispatcher dispatcher(MappingStore mappings) {
@@ -185,7 +199,7 @@ class GatewayDispatcherTest {
 
     @Test void answersBadGatewayWithoutSendingWhenTheGatewayUrlIsUnusable() {
         for (String unusable : List.of("not a url", "https:///v1", "ftp://gw.example.net/v1")) {
-            var result = dispatcher(mapped(DOMAIN, unusable)).dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
+            var result = dispatcher(mappedPastTheStore(DOMAIN, unusable)).dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
 
             assertInstanceOf(GatewayDispatcher.BadGateway.class, result, unusable);
         }
@@ -437,7 +451,7 @@ class GatewayDispatcherTest {
                 start.await();
                 for (int i = 0; i < 400; i++) {
                     var gateway = new GatewayConfig("https://w" + writer + "n" + i + ".execute-api.us-east-1.amazonaws.com/v1", "us-east-1");
-                    mapping.addGateway(gateway);
+                    mappings.addGateway(DOMAIN, gateway);
                     if (i % 2 == 0) mapping.removeGateway(gateway);
                 }
                 return null;
@@ -502,14 +516,14 @@ class GatewayDispatcherTest {
     }
 
     @Test void routesPastAnUnusableGatewayUrlToTheNextGateway() {
-        var route = dispatcher(mapped(DOMAIN, "ftp://gw.example.net/v1", EAST)).route(request(DOMAIN, "/", "HTTP/1.1"));
+        var route = dispatcher(mappedPastTheStore(DOMAIN, "ftp://gw.example.net/v1", EAST)).route(request(DOMAIN, "/", "HTTP/1.1"));
 
         assertEquals(EAST_HOST, assertInstanceOf(GatewayDispatcher.Route.Rewritten.class, route).outbound().host());
         assertEquals(1, errors.size());
     }
 
     @Test void routesARequestNowhereWhenNoGatewayOfItsMappingCanBeUsed() {
-        var route = dispatcher(mapped(DOMAIN, "not a url", "https:///v1")).route(request(DOMAIN, "/", "HTTP/1.1"));
+        var route = dispatcher(mappedPastTheStore(DOMAIN, "not a url", "https:///v1")).route(request(DOMAIN, "/", "HTTP/1.1"));
 
         assertEquals(new GatewayDispatcher.Route.Nowhere(), route);
     }

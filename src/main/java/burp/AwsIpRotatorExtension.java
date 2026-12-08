@@ -383,7 +383,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         mappingsTableModel = new MappingTableModel(config.mappings, (domain, enabled) -> {
             try {
-                MappingPreference.write(api.persistence().extensionData(), domain, enabled);
+                MappingStore.saveEnabled(api.persistence().extensionData(), domain, enabled);
             } catch (RuntimeException failure) {
                 logging.logToError("Could not save domain mapping state; no change applied.");
                 throw new IllegalStateException("Could not save domain mapping state; no change applied.", failure);

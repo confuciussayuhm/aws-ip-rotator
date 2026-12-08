@@ -91,7 +91,7 @@ class ProjectSettingsTest {
         mappings.addGateway("api.example.com", new GatewayConfig("https://abc123defg.execute-api.us-east-1.amazonaws.com/v1", "us-east-1"));
         mappings.ensure("other.example");
         mappings.save(project, ProjectData::object);
-        MappingPreference.write(project, mappings.find("api.example.com"), false);
+        MappingStore.saveEnabled(project, mappings.find("api.example.com"), false);
         mappings.remove("other.example");
         mappings.save(project, ProjectData::object);
 

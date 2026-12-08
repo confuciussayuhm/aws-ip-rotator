@@ -27,7 +27,7 @@ class MappingControlTest {
         a = domains.find("alpha.example"); z = domains.find("zulu.example");
         alpha.setString("domain", a.getDomain()); zulu.setString("domain", z.getDomain());
         store.setChildObject("domain_1", alpha); store.setChildObject("domain_0", zulu);
-        table = new MappingTableModel(domains, (d, enabled) -> MappingPreference.write(store, d, enabled));
+        table = new MappingTableModel(domains, (d, enabled) -> MappingStore.saveEnabled(store, d, enabled));
     }
 
     private void permit() {
@@ -49,14 +49,14 @@ class MappingControlTest {
             assertFalse(a.isEnabled()); assertTrue(z.isEnabled());
             assertEquals(false, view.getValueAt(1, 3)); assertEquals(true, view.getValueAt(0, 3));
         });
-        assertFalse(MappingPreference.read(store.getChildObject("domain_1")));
-        assertTrue(MappingPreference.read(store.getChildObject("domain_0")));
+        assertFalse(MappingStore.savedEnabled(store.getChildObject("domain_1")));
+        assertTrue(MappingStore.savedEnabled(store.getChildObject("domain_0")));
         assertFalse(a.isEffective(true)); assertTrue(z.isEffective(true));
         assertEquals(1, a.getGatewayCount());
         permit();
         assertFalse(first().get("enabled").getAsBoolean());
         assertEquals("APPLIED", change(true));
-        assertTrue(MappingPreference.read(alpha)); assertEquals(true, table.getValueAt(0, 3));
+        assertTrue(MappingStore.savedEnabled(alpha)); assertEquals(true, table.getValueAt(0, 3));
         assertTrue(a.isEffective(true));
     }
 
@@ -81,7 +81,7 @@ class MappingControlTest {
         var paused = read(bridge.setMappingState(a.getDomain(), false));
         assertEquals("APPLIED", paused.get("status").getAsString());
         assertFalse(paused.get("enabled").getAsBoolean()); assertFalse(paused.get("effective").getAsBoolean());
-        assertFalse(a.isEnabled()); assertFalse(MappingPreference.read(alpha)); assertTrue(z.isEnabled());
+        assertFalse(a.isEnabled()); assertFalse(MappingStore.savedEnabled(alpha)); assertTrue(z.isEnabled());
         assertEquals("UNCHANGED", change(false));
         var resumed = read(bridge.setMappingState(a.getDomain(), true));
         assertTrue(resumed.get("enabled").getAsBoolean()); assertTrue(resumed.get("effective").getAsBoolean());
@@ -89,7 +89,7 @@ class MappingControlTest {
         assertTrue(a.isEnabled()); assertTrue(z.isEnabled());
         var otherCase = read(bridge.setMappingState("ALPHA.example", false));
         assertEquals("APPLIED", otherCase.get("status").getAsString()); assertEquals("alpha.example", otherCase.get("domain").getAsString());
-        assertFalse(a.isEnabled()); assertFalse(MappingPreference.read(alpha)); assertTrue(z.isEnabled());
+        assertFalse(a.isEnabled()); assertFalse(MappingStore.savedEnabled(alpha)); assertTrue(z.isEnabled());
     }
     @Test void aGatewayAddedUnderAHostInAnotherCaseUpdatesTheRowOfItsMapping() {
         domains.addGateway("ALPHA.example", new GatewayConfig("https://example.invalid/second", "test-region"));
@@ -105,7 +105,7 @@ class MappingControlTest {
         permit();
         bridge.setMappingAccess(null);
         assertThrows(IllegalStateException.class, () -> change(false));
-        assertTrue(a.isEnabled()); assertTrue(MappingPreference.read(alpha));
+        assertTrue(a.isEnabled()); assertTrue(MappingStore.savedEnabled(alpha));
     }
     @Test void missingProjectRecordDoesNotClaimSuccess() {
         alpha.setString("domain", "other.example"); permit();

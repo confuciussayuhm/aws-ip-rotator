@@ -199,7 +199,7 @@ class MappingStoreTest {
         project.setChildObject("domain_1", saved("Api.Example.com", true, WEST));
         mappings.load(project, message -> {});
 
-        MappingPreference.write(project, mappings.find("api.example.com"), false);
+        MappingStore.saveEnabled(project, mappings.find("api.example.com"), false);
 
         var reloaded = new MappingStore();
         reloaded.load(project, message -> {});

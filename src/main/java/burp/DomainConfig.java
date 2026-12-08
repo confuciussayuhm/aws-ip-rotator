@@ -3,6 +3,7 @@ package burp;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -62,8 +63,12 @@ public class DomainConfig {
         return new ArrayList<>(gateways);
     }
 
-    /** False when the mapping already holds the gateway's URL. Outside tests, gateways come in through MappingStore. */
-    public boolean addGateway(GatewayConfig gateway) {
+    /**
+     * False when the mapping already holds the gateway's URL. Only the store holds an admission, so a gateway enters a
+     * mapping only through {@link MappingStore#addGateway(String, GatewayConfig, Target)} and its refusals.
+     */
+    boolean addGateway(GatewayConfig gateway, MappingStore.Admission admission) {
+        Objects.requireNonNull(admission, "admission");
         return gateways.addIfAbsent(gateway);
     }
 
