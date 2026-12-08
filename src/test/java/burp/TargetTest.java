@@ -41,6 +41,20 @@ class TargetTest {
         assertFalse(Target.parseBackend("https://target.example/").hasPath());
     }
 
+    @Test void aHostInAnotherScriptIsTakenInItsXnFormAndRefusedPercentEncoded() {
+        for (String text : new String[]{"https://b%C3%BCcher.example", "https://b%C3%BCcher.example/", "https://b%C3%BCcher.example/base"}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> Target.parseBackend(text), text);
+            assertEquals("Supply one literal HTTP(S) base URL without credentials, query or fragment.", e.getMessage(), text);
+        }
+        assertEquals(new Target("https", "xn--bcher-kva.example", 443, ""), Target.parseBackend("https://xn--bcher-kva.example"));
+        assertEquals(new Target("https", "xn--bcher-kva.example", 443, ""), Target.parseBackend("https://XN--BCHER-KVA.example/"));
+    }
+
+    @Test void aPathInAnotherScriptIsTakenPercentEncoded() {
+        assertEquals(new Target("https", "x.example", 443, "/%C3%BC"), Target.parseBackend("https://x.example/%C3%BC"));
+        assertEquals(new Target("https", "xn--bcher-kva.example", 443, "/%C3%BC"), Target.parseBackend("https://xn--bcher-kva.example/%C3%BC"));
+    }
+
     @Test void everyTargetThatIsRefusedGetsTheMessageMcpCreationGives() {
         for (String text : new String[]{"ftp://x.example", "https://u:p@x.example", "https://u:p@my_host.example.com",
                 "https://x.example/?q=1", "https://x.example/#f", "https://my_host.example.com/?q=1", "x.example", "https:///base",
