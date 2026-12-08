@@ -128,6 +128,24 @@ class TargetListingTest {
                 domains.get("my_host.example.com").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
     }
 
+    // Gateway names are lowercase; an older version named the gateway after the host as typed, and it is still matched.
+    @Test void creationAndListingsByTargetFindAnOlderGatewayWithAMixedCaseName() {
+        add("us-east-1", api("mixed-east", "aws_ip_rotator_Target_Example"), "https://Target.Example/{proxy}");
+        var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> fail("Nothing is created"),
+                (t, g, active) -> fail("Nothing is mapped"), () -> true, e -> fail(e));
+
+        var out = JsonParser.parseString(creation.create("https://target.example", "v1", new String[]{"us-east-1"}, false, () -> true))
+                .getAsJsonObject();
+
+        var region = out.getAsJsonArray("results").get(0).getAsJsonObject();
+        assertEquals("EXISTS", region.get("status").getAsString(), out.toString());
+        assertEquals("[\"mixed-east\"]", region.get("apiIds").toString());
+        var listing = rotators(new String[]{"us-east-1"}, "https://target.example");
+        assertEquals(List.of("mixed-east"), gateways(listing).asList().stream().map(g -> g.getAsJsonObject().get("apiId").getAsString()).toList());
+        var page = list("us-east-1", "https://target.example");
+        assertEquals(List.of("mixed-east"), items(page).asList().stream().map(i -> i.getAsJsonObject().get("id").getAsString()).toList());
+    }
+
     @Test void withoutTargetUrlListingsStillCoverEveryApiWhateverItsName() {
         crowdWithTarget("us-east-1", "target-east");
         add("us-east-1", api("renamed", "my proxy"), TARGET + "/{proxy}");
