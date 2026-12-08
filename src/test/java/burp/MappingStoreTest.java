@@ -45,6 +45,44 @@ class MappingStoreTest {
                 "Merged the domain mappings Paused.example, paused.example into paused.example: a host has one mapping whatever its case"), log);
     }
 
+    @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {
+        var project = ProjectData.object();
+        var settings = ProjectData.object();
+        project.setChildObject("settings", settings);
+        project.setChildObject("domain_0", saved("API.example.com", false, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", false, WEST));
+        mappings.load(project, message -> {});
+        mappings.find("api.example.com").setStrategy(DomainConfig.RotationStrategy.WEIGHTED);
+        mappings.addGateway("api.example.com", new GatewayConfig(THIRD, "ap-south-1", 40));
+
+        mappings.save(project, ProjectData::object);
+
+        assertEquals(java.util.Set.of("settings", "domain_0"), project.childObjectKeys());
+        assertSame(settings, project.getChildObject("settings"));
+        var reloaded = new MappingStore();
+        var log = new ArrayList<String>();
+        reloaded.load(project, log::add);
+        assertEquals(List.of(), log);
+        DomainConfig mapping = reloaded.find("api.example.com");
+        assertEquals(List.of(EAST, WEST, THIRD), urls(mapping));
+        assertEquals(40, mapping.getGateways().get(2).getWeight());
+        assertEquals(DomainConfig.RotationStrategy.WEIGHTED, mapping.getStrategy());
+        assertFalse(mapping.isEnabled());
+    }
+
+    @Test void pausingAMappingLoadedFromRecordsInOtherCasesKeepsItPausedOnTheNextLoad() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("API.example.com", true, EAST));
+        project.setChildObject("domain_1", saved("Api.Example.com", true, WEST));
+        mappings.load(project, message -> {});
+
+        MappingPreference.write(project, mappings.find("api.example.com"), false);
+
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertFalse(reloaded.find("api.example.com").isEnabled());
+    }
+
     private List<String> names() { return mappings.all().stream().map(DomainConfig::getDomain).toList(); }
     private static List<String> urls(DomainConfig mapping) { return mapping.getGateways().stream().map(GatewayConfig::getGatewayUrl).toList(); }
 

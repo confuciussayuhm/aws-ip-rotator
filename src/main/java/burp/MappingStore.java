@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * The Domain Mappings: one per host, whatever case the host is written in. A mapping is named by its host in lower
@@ -89,6 +90,33 @@ final class MappingStore {
                         + ": a host has one mapping whatever its case");
             }
         });
+    }
+
+    /**
+     * Writes the mappings to the project as its domain_ records, in name order, replacing the ones it held. The
+     * project's other records are left as they are. newRecord makes an empty record (PersistedObject::persistedObject
+     * in Burp).
+     */
+    void save(PersistedObject project, Supplier<PersistedObject> newRecord) {
+        for (String key : project.childObjectKeys()) {
+            if (key.startsWith("domain_")) project.deleteChildObject(key);
+        }
+        int index = 0;
+        for (DomainConfig mapping : mappings.values()) {
+            PersistedObject saved = newRecord.get();
+            saved.setString("domain", mapping.getDomain());
+            saved.setString("strategy", mapping.getStrategy().name());
+            saved.setBoolean("enabled", mapping.isEnabled());
+            List<GatewayConfig> gateways = mapping.getGateways();
+            for (int i = 0; i < gateways.size(); i++) {
+                PersistedObject gateway = newRecord.get();
+                gateway.setString("url", gateways.get(i).getGatewayUrl());
+                gateway.setString("region", gateways.get(i).getRegion());
+                gateway.setInteger("weight", gateways.get(i).getWeight());
+                saved.setChildObject("gateway_" + i, gateway);
+            }
+            project.setChildObject("domain_" + index++, saved);
+        }
     }
 
     /** The child objects whose keys start with prefix, in the order of the index that follows it. */
