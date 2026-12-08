@@ -46,10 +46,30 @@ final class GatewayUpdate {
     /** Points api at target, which names no path, then deploys every stage of api. */
     Result update(GatewayCleanup.Resource api, Target target) {
         if (target.hasPath()) throw new IllegalArgumentException("A gateway serves a whole host, not " + target.url());
-        String where = "REST API " + api.id() + " in " + api.region();
         try (ApiGatewayClient client = restClient.apply(Region.of(api.region()))) {
-            String id = api.id();
-            String previous;
+            return new Run(client, api).update(target);
+        }
+    }
+
+    /**
+     * One update of one REST API through one client. It keeps what it has changed so far, the integrations it repointed
+     * and the stages it deployed, so that a failed step can put them back.
+     */
+    private static final class Run {
+        private final ApiGatewayClient client;
+        private final String id;
+        private final String where;
+        private final List<Wiring> changed = new ArrayList<>();
+        private final List<Stage> deployed = new ArrayList<>();
+        private String previous;
+
+        Run(ApiGatewayClient client, GatewayCleanup.Resource api) {
+            this.client = client;
+            this.id = api.id();
+            this.where = "REST API " + api.id() + " in " + api.region();
+        }
+
+        Result update(Target target) {
             List<Stage> stages;
             List<Wiring> wirings;
             try {
@@ -63,19 +83,18 @@ final class GatewayUpdate {
                     return new Result(false, previous, where + " has no stage to deploy, so no URL would serve "
                             + target.url() + ". Nothing was changed.");
                 }
-                wirings = wirings(client, id, target);
+                wirings = wirings(target);
             } catch (RuntimeException e) {
                 return new Result(false, null, "Update Gateway could not read " + where + ": " + e.getMessage()
                         + ". Nothing was changed.");
             }
 
-            List<Wiring> changed = new ArrayList<>();
             for (Wiring wiring : wirings) {
                 changed.add(wiring);
                 try {
-                    repoint(client, id, wiring, wiring.newUri());
+                    repoint(wiring, wiring.newUri());
                 } catch (RuntimeException e) {
-                    return failed(client, id, where, wiring.step(), e, previous, changed, List.of());
+                    return failed(wiring.step(), e);
                 }
             }
             // One deployment, which every stage then takes: AWS lets an account create about one deployment every five
@@ -84,101 +103,99 @@ final class GatewayUpdate {
             try {
                 deployment = client.createDeployment(b -> b.restApiId(id).description("AWS IP Rotator")).id();
             } catch (RuntimeException e) {
-                return failed(client, id, where, "creating a deployment", e, previous, changed, List.of());
+                return failed("creating a deployment", e);
             }
-            List<Stage> deployed = new ArrayList<>();
             for (Stage stage : stages) {
                 deployed.add(stage);
                 try {
-                    moveStage(client, id, stage.stageName(), deployment);
+                    moveStage(stage.stageName(), deployment);
                 } catch (RuntimeException e) {
-                    return failed(client, id, where, "deploying stage " + stage.stageName(), e, previous, changed, deployed);
+                    return failed("deploying stage " + stage.stageName(), e);
                 }
             }
             return new Result(true, previous, "Updated " + where + " from " + previous + " to " + target.url()
                     + ", and deployed " + (stages.size() == 1 ? "stage " : "stages ")
                     + String.join(", ", stages.stream().map(Stage::stageName).toList()) + ".");
         }
-    }
 
-    /** The HTTP proxy integrations of the root's methods, and the /{proxy+} ANY one the AWS Gateways table reads. */
-    private static List<Wiring> wirings(ApiGatewayClient client, String id, Target target) {
-        List<Wiring> wirings = new ArrayList<>();
-        String position = null;
-        Set<String> seen = new HashSet<>();
-        do {
-            var page = client.getResources(GetResourcesRequest.builder().restApiId(id).position(position).limit(500).build());
-            for (Resource resource : page.items()) {
-                if ("/".equals(resource.path())) {
-                    for (String method : resource.resourceMethods().keySet()) {
-                        String uri = proxyUri(client, id, resource.id(), method);
-                        if (uri != null) wirings.add(new Wiring(resource.id(), "/", method, uri, target.url() + "/"));
+        /** The HTTP proxy integrations of the root's methods, and the /{proxy+} ANY one the AWS Gateways table reads. */
+        private List<Wiring> wirings(Target target) {
+            List<Wiring> wirings = new ArrayList<>();
+            String position = null;
+            Set<String> seen = new HashSet<>();
+            do {
+                var page = client.getResources(GetResourcesRequest.builder().restApiId(id).position(position).limit(500).build());
+                for (Resource resource : page.items()) {
+                    if ("/".equals(resource.path())) {
+                        for (String method : resource.resourceMethods().keySet()) {
+                            String uri = proxyUri(resource.id(), method);
+                            if (uri != null) wirings.add(new Wiring(resource.id(), "/", method, uri, target.url() + "/"));
+                        }
+                    } else if ("/{proxy+}".equals(resource.path())) {
+                        String uri = proxyUri(resource.id(), "ANY");
+                        wirings.add(new Wiring(resource.id(), "/{proxy+}", "ANY", uri, target.url() + "/{proxy}"));
                     }
-                } else if ("/{proxy+}".equals(resource.path())) {
-                    String uri = proxyUri(client, id, resource.id(), "ANY");
-                    wirings.add(new Wiring(resource.id(), "/{proxy+}", "ANY", uri, target.url() + "/{proxy}"));
                 }
-            }
-            position = page.position() == null || page.position().isEmpty() ? null : page.position();
-            if (position != null && !seen.add(position)) throw new IllegalStateException("Resource pagination stalled");
-        } while (position != null);
-        return wirings;
-    }
-
-    /** The URI of a method's integration when it is an HTTP proxy to the internet, else null. */
-    private static String proxyUri(ApiGatewayClient client, String id, String resourceId, String method) {
-        var integration = client.getIntegration(b -> b.restApiId(id).resourceId(resourceId).httpMethod(method));
-        boolean proxy = integration.type() == IntegrationType.HTTP_PROXY && integration.connectionType() != ConnectionType.VPC_LINK;
-        return proxy ? integration.uri() : null;
-    }
-
-    private static void repoint(ApiGatewayClient client, String id, Wiring wiring, String uri) {
-        client.updateIntegration(b -> b.restApiId(id).resourceId(wiring.resourceId()).httpMethod(wiring.method())
-                .patchOperations(PatchOperation.builder().op(Op.REPLACE).path("/uri").value(uri).build()));
-    }
-
-    /** Has the stage serve the given deployment. */
-    private static void moveStage(ApiGatewayClient client, String id, String stageName, String deployment) {
-        client.updateStage(b -> b.restApiId(id).stageName(stageName).patchOperations(
-                PatchOperation.builder().op(Op.REPLACE).path("/deploymentId").value(deployment).build()));
-    }
-
-    /**
-     * After step failed: returns each deployed stage to its previous deployment and each changed integration to its
-     * previous URI, the one that failed included in case AWS applied it, and says what happened.
-     */
-    private static Result failed(ApiGatewayClient client, String id, String where, String step, RuntimeException cause,
-                                 String previous, List<Wiring> changed, List<Stage> deployed) {
-        String restoreStep = null;
-        String restoreError = null;
-        for (int i = deployed.size() - 1; i >= 0; i--) {
-            Stage stage = deployed.get(i);
-            if (stage.deploymentId() == null) continue;
-            try {
-                moveStage(client, id, stage.stageName(), stage.deploymentId());
-            } catch (RuntimeException e) {
-                if (restoreStep == null) {
-                    restoreStep = "returning stage " + stage.stageName() + " to its previous deployment";
-                    restoreError = e.getMessage();
-                }
-            }
+                position = page.position() == null || page.position().isEmpty() ? null : page.position();
+                if (position != null && !seen.add(position)) throw new IllegalStateException("Resource pagination stalled");
+            } while (position != null);
+            return wirings;
         }
-        for (int i = changed.size() - 1; i >= 0; i--) {
-            Wiring wiring = changed.get(i);
-            try {
-                repoint(client, id, wiring, wiring.previousUri());
-            } catch (RuntimeException e) {
-                if (restoreStep == null) {
-                    restoreStep = "putting back the " + wiring.path() + " " + wiring.method() + " integration";
-                    restoreError = e.getMessage();
+
+        /** The URI of a method's integration when it is an HTTP proxy to the internet, else null. */
+        private String proxyUri(String resourceId, String method) {
+            var integration = client.getIntegration(b -> b.restApiId(id).resourceId(resourceId).httpMethod(method));
+            boolean proxy = integration.type() == IntegrationType.HTTP_PROXY && integration.connectionType() != ConnectionType.VPC_LINK;
+            return proxy ? integration.uri() : null;
+        }
+
+        private void repoint(Wiring wiring, String uri) {
+            client.updateIntegration(b -> b.restApiId(id).resourceId(wiring.resourceId()).httpMethod(wiring.method())
+                    .patchOperations(PatchOperation.builder().op(Op.REPLACE).path("/uri").value(uri).build()));
+        }
+
+        /** Has the stage serve the given deployment. */
+        private void moveStage(String stageName, String deployment) {
+            client.updateStage(b -> b.restApiId(id).stageName(stageName).patchOperations(
+                    PatchOperation.builder().op(Op.REPLACE).path("/deploymentId").value(deployment).build()));
+        }
+
+        /**
+         * After step failed: returns each deployed stage to its previous deployment and each changed integration to its
+         * previous URI, the one that failed included in case AWS applied it, and says what happened.
+         */
+        private Result failed(String step, RuntimeException cause) {
+            String restoreStep = null;
+            String restoreError = null;
+            for (int i = deployed.size() - 1; i >= 0; i--) {
+                Stage stage = deployed.get(i);
+                if (stage.deploymentId() == null) continue;
+                try {
+                    moveStage(stage.stageName(), stage.deploymentId());
+                } catch (RuntimeException e) {
+                    if (restoreStep == null) {
+                        restoreStep = "returning stage " + stage.stageName() + " to its previous deployment";
+                        restoreError = e.getMessage();
+                    }
                 }
             }
+            for (int i = changed.size() - 1; i >= 0; i--) {
+                Wiring wiring = changed.get(i);
+                try {
+                    repoint(wiring, wiring.previousUri());
+                } catch (RuntimeException e) {
+                    if (restoreStep == null) {
+                        restoreStep = "putting back the " + wiring.path() + " " + wiring.method() + " integration";
+                        restoreError = e.getMessage();
+                    }
+                }
+            }
+            String message = "Update Gateway failed while " + step + " of " + where + ": " + cause.getMessage() + ". ";
+            message += restoreStep == null
+                    ? "It was put back to " + previous + ", which its stages serve as before."
+                    : "Putting it back to " + previous + " failed too, while " + restoreStep + ": " + restoreError
+                            + ". Its stages may not serve the target the AWS Gateways table lists for it; run Update Gateway again.";
+            return new Result(false, previous, message);
         }
-        String message = "Update Gateway failed while " + step + " of " + where + ": " + cause.getMessage() + ". ";
-        message += restoreStep == null
-                ? "It was put back to " + previous + ", which its stages serve as before."
-                : "Putting it back to " + previous + " failed too, while " + restoreStep + ": " + restoreError
-                        + ". Its stages may not serve the target the AWS Gateways table lists for it; run Update Gateway again.";
-        return new Result(false, previous, message);
     }
 }
