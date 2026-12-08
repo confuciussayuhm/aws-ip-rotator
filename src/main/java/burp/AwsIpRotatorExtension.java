@@ -894,10 +894,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     final int totalToDelete = gatewaysToDelete.size();
 
                     // Each gateway AWS no longer has, deleted now or reported not found, leaves the table at once and
-                    // is taken out of the domain mappings; failures keep the real AWS error message.
+                    // is taken out of the domain mappings; failures keep the real AWS error message. Every gateway is
+                    // deleted through the connection the deletion started with, even if Test Connection replaces it.
+                    var manager = awsManager;
                     var deletion = new GatewayTableDeletion(
                             api -> {
-                                var manager = awsManager;
                                 if (manager == null) throw new IllegalStateException("AWS manager not initialized");
                                 manager.deleteGatewayInRegionOrThrow(api.id(), api.region());
                             },
@@ -1166,7 +1167,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
      * Refresh the AWS gateway list in background thread to avoid freezing UI
      */
     private void refreshGatewayList() {
-        if (awsManager == null) {
+        // The refresh reads AWS through this connection to the end, even if Test Connection replaces it meanwhile.
+        var manager = awsManager;
+        if (manager == null) {
             JOptionPane.showMessageDialog(mainPanel,
                 "Please configure AWS credentials first in the 'AWS Configuration' tab",
                 "Not Connected",
@@ -1186,7 +1189,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         SwingWorker<Integer, Void> worker = new SwingWorker<>() {
             @Override
             protected Integer doInBackground() {
-                return awsManager.listGatewaysAllRegionsStreaming((region, gateways) ->
+                return manager.listGatewaysAllRegionsStreaming((region, gateways) ->
                     SwingUtilities.invokeLater(() -> {
                         for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : gateways) {
                             gatewaysTableModel.addRow(new Object[]{
@@ -1900,8 +1903,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
             return;
         }
 
-        // Check if AWS manager is initialized
-        if (awsManager == null) {
+        // Check if AWS manager is initialized; the setup creates every gateway through this connection, even if Test
+        // Connection replaces it meanwhile.
+        var manager = awsManager;
+        if (manager == null) {
             JOptionPane.showMessageDialog(mainPanel,
                 "AWS credentials are not configured.\n\n" +
                 "Please go to the 'AWS Configuration' tab and connect to AWS first.",
@@ -1926,7 +1931,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             String stageName = dialog.getStageName();
             List<String> selectedRegions = dialog.getSelectedRegions();
             settings.saveChoices(GatewayChoices.Dialog.MASS_SETUP, dialog.choices());
-            executeMassGatewaySetup(selectedHosts, setup.skipped(), stageName, selectedRegions);
+            executeMassGatewaySetup(manager, selectedHosts, setup.skipped(), stageName, selectedRegions);
         }
     }
 
@@ -2014,8 +2019,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
     /**
      * Execute mass gateway setup: create gateways for multiple hosts across multiple regions
      */
-    private void executeMassGatewaySetup(List<MassSetupHosts.Host> selectedHosts, List<MassSetupHosts.Skipped> skippedHosts,
-                                         String stageName, List<String> selectedRegions) {
+    private void executeMassGatewaySetup(AwsIpRotatorManager manager, List<MassSetupHosts.Host> selectedHosts,
+                                         List<MassSetupHosts.Skipped> skippedHosts, String stageName,
+                                         List<String> selectedRegions) {
         int totalOps = selectedHosts.size() * selectedRegions.size();
         logging.logToOutput("Starting mass gateway setup: " + selectedHosts.size() + " host(s) x " +
             selectedRegions.size() + " region(s) = " + totalOps + " gateway(s)...");
@@ -2076,13 +2082,13 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 publish("Creating gateway " + completedOps.get() + "/" + totalOps + ": " + host.domain() + " in " + region + "...");
                                 logging.logToOutput("Creating gateway for " + host.domain() + " in " + region + "...");
                                 AwsIpRotatorManager.AwsIpRotatorGateway gateway =
-                                    awsManager.createGatewayInRegion(host.target(), region, stageName);
+                                    manager.createGatewayInRegion(host.target(), region, stageName);
 
                                 if (gateway != null) {
                                     successByHost.get(host.domain()).add(gateway);
                                     logging.logToOutput("Created gateway for " + host.domain() + " in " + region + ": " + gateway.apiId);
                                 } else {
-                                    failuresByHost.get(host.domain()).add(region + ": " + awsManager.getLastError());
+                                    failuresByHost.get(host.domain()).add(region + ": " + manager.getLastError());
                                     logging.logToError("Failed to create gateway for " + host.domain() + " in " + region);
                                 }
                             } catch (Exception e) {
