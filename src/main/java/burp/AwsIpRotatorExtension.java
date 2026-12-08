@@ -453,7 +453,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             GatewayConfig chosen = gatewayList.getSelectedValue();
             gatewayListModel.clear();
             gatewayListModel.addAll(gatewayRows.rows());
-            int row = chosen == null ? -1 : gatewayRows.rows().indexOf(chosen);
+            int row = gatewayRows.rowOf(chosen);
             if (row >= 0) gatewayList.setSelectedIndex(row);
         });
         JScrollPane gatewayScrollPane = new JScrollPane(gatewayList);

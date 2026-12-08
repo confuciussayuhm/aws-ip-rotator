@@ -28,6 +28,23 @@ class MappingGatewayListTest {
         assertEquals(1, changes);
     }
 
+    @Test void theSelectedGatewayIsFoundAtWhateverRowTheChangesAroundItLeaveItOn() {
+        mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
+        mappings.addGateway("api.example.com", new GatewayConfig(WEST, "eu-west-1"));
+        list.select("api.example.com");
+        GatewayConfig chosen = list.rows().get(1);
+
+        list.setWeight(chosen, 40);
+        assertEquals(1, list.rowOf(chosen));
+
+        list.remove(0);
+        assertEquals(0, list.rowOf(chosen));
+
+        list.remove(0);
+        assertEquals(-1, list.rowOf(chosen));
+        assertEquals(-1, list.rowOf(null));
+    }
+
     @Test void addGatewayWithAUrlTheMappingAlreadyHoldsAddsNoRowAndSaysTheMappingHoldsIt() {
         mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
         list.select("api.example.com");

@@ -75,6 +75,18 @@ final class MappingGatewayList {
         return rows;
     }
 
+    /**
+     * The row showing gateway's URL now, or -1 when gateway is null or the mapping no longer holds it. Selecting it again
+     * after the rows change keeps the selected gateway selected wherever the change moved it, as after a weight edit.
+     */
+    int rowOf(GatewayConfig gateway) {
+        if (gateway == null) return -1;
+        for (int row = 0; row < rows.size(); row++) {
+            if (rows.get(row).getGatewayUrl().equals(gateway.getGatewayUrl())) return row;
+        }
+        return -1;
+    }
+
     private void follow() {
         DomainConfig mapping = mappings.find(selected);
         List<GatewayConfig> now = mapping == null ? List.of() : List.copyOf(mapping.getGateways());
