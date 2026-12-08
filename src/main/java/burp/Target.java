@@ -55,6 +55,25 @@ record Target(String scheme, String host, int port, String rawPath) {
         return parse(text != null && text.endsWith("/") ? text.substring(0, text.length() - 1) : text);
     }
 
+    /**
+     * Whether the target names a path on its host, more than the slash after it. A mapping is for a whole host, so the
+     * rotator makes gateways for none of them and maps no gateway made for one.
+     */
+    boolean hasPath() {
+        return !rawPath.isEmpty() && !rawPath.equals("/");
+    }
+
+    /** The same scheme, host and port with no path: the target the rotator makes a gateway for. */
+    Target withoutPath() {
+        return new Target(scheme, host, port, "");
+    }
+
+    /** The target as a URL: scheme://host, :port when it is not the scheme's default, then the path. */
+    String url() {
+        int defaultPort = scheme.equals("https") ? 443 : 80;
+        return scheme + "://" + host + (port == defaultPort ? "" : ":" + port) + rawPath;
+    }
+
     /** The REST API name this extension gives a gateway for this target: aws_ip_rotator_ and the host with dots as underscores. */
     String gatewayName() {
         return "aws_ip_rotator_" + host.replace('.', '_');

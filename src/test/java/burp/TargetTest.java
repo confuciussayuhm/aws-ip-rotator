@@ -25,6 +25,22 @@ class TargetTest {
         assertEquals(new Target("http", "10.0.0.1", 80, "/a%20b/"), Target.parse("http://10.0.0.1/a%20b/"));
     }
 
+    @Test void aTargetWithoutItsPathIsItsSchemeHostAndAnyPortThatIsNotTheDefault() {
+        assertEquals("https://target.example", Target.parse("HTTPS://Target.Example:443/base/").withoutPath().url());
+        assertEquals("http://a.b.example:8080", Target.parse("http://a.b.example:8080/x/y").withoutPath().url());
+        assertEquals("https://[::1]:8443", Target.parse("https://[::1]:8443/x").withoutPath().url());
+        assertEquals("http://my_host.example.com", Target.parse("http://my_host.example.com").withoutPath().url());
+        assertEquals(Target.parse("https://target.example"), Target.parse("https://target.example/base").withoutPath());
+    }
+
+    @Test void onlyATargetWithMoreThanASlashAfterItsHostHasAPath() {
+        assertTrue(Target.parse("https://target.example/base").hasPath());
+        assertTrue(Target.parseBackend("https://target.example/a/").hasPath());
+        assertFalse(Target.parse("https://target.example").hasPath());
+        assertFalse(Target.parse("https://target.example/").hasPath());
+        assertFalse(Target.parseBackend("https://target.example/").hasPath());
+    }
+
     @Test void everyTargetThatIsRefusedGetsTheMessageMcpCreationGives() {
         for (String text : new String[]{"ftp://x.example", "https://u:p@x.example", "https://u:p@my_host.example.com",
                 "https://x.example/?q=1", "https://x.example/#f", "https://my_host.example.com/?q=1", "x.example", "https:///base",
