@@ -100,17 +100,44 @@ class GatewayDispatcherTest {
         assertTrue(sent.isEmpty());
     }
 
-    @Test void passesThroughWhileTheMasterSwitchIsOffOrTheMappingIsPausedOrEmpty() {
+    @Test void passesThroughWhileTheMasterSwitchIsOffOrTheMappingIsPausedWithOrWithoutGateways() {
         var request = request(DOMAIN, "/", "HTTP/1.1");
         var masterOff = new GatewayDispatcher(new Settings(false, mapped(DOMAIN, EAST), false), log).dispatch(request, answering);
+        var masterOffEmpty = new GatewayDispatcher(new Settings(false, mapped(DOMAIN), false), log).dispatch(request, answering);
         var paused = mapped(DOMAIN, EAST);
         paused.find(DOMAIN).setEnabled(false);
         var whilePaused = dispatcher(paused).dispatch(request, answering);
-        var empty = dispatcher(mapped(DOMAIN)).dispatch(request, answering);
+        var pausedEmpty = mapped(DOMAIN);
+        pausedEmpty.find(DOMAIN).setEnabled(false);
+        var whilePausedEmpty = dispatcher(pausedEmpty).dispatch(request, answering);
 
         assertEquals(List.of(new GatewayDispatcher.PassThrough<>(), new GatewayDispatcher.PassThrough<>(),
-                new GatewayDispatcher.PassThrough<>()), List.of(masterOff, whilePaused, empty));
+                new GatewayDispatcher.PassThrough<>(), new GatewayDispatcher.PassThrough<>()),
+                List.of(masterOff, masterOffEmpty, whilePaused, whilePausedEmpty));
         assertTrue(sent.isEmpty());
+        assertEquals(List.of(), errors);
+    }
+
+    @Test void answersBadGatewaySayingTheMappingHasNoGatewaysWhenAnEnabledMappingIsEmpty() {
+        var result = dispatcher(mapped(DOMAIN)).dispatch(request(DOMAIN, "/cart", "HTTP/2"), answering);
+
+        String response = assertInstanceOf(GatewayDispatcher.BadGateway.class, result).response();
+        String[] parts = response.split("\r\n\r\n", 2);
+        assertEquals("HTTP/2 502 Bad Gateway", parts[0].lines().findFirst().orElseThrow());
+        assertTrue(parts[0].contains("\r\nContent-Type: text/plain; charset=utf-8"), parts[0]);
+        assertTrue(parts[1].contains("AWS IP Rotator"), parts[1]);
+        assertTrue(parts[1].contains("The domain mapping " + DOMAIN + " has no gateways"), parts[1]);
+        assertTrue(sent.isEmpty(), "It never passes through to the target");
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0).contains(DOMAIN) && errors.get(0).contains("has no gateways"), errors.get(0));
+    }
+
+    @Test void routesARequestNowhereWhenItsEnabledMappingIsEmpty() {
+        var route = dispatcher(mapped(DOMAIN)).route(request(DOMAIN, "/", "HTTP/1.1"));
+
+        assertEquals(new GatewayDispatcher.Route.Nowhere(), route);
+        assertEquals(1, errors.size());
+        assertTrue(errors.get(0).contains(DOMAIN) && errors.get(0).contains("has no gateways"), errors.get(0));
     }
 
     @Test void passesThroughItsOwnSendWhenItComesBackThroughTheHandlerEvenIfTheGatewayHostIsMapped() {

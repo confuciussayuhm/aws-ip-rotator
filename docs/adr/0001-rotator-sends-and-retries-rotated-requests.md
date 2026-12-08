@@ -63,6 +63,11 @@ page text.
   that has no gateway left to use when the request is handled also gets the 502, not a pass-through to the real
   target. Each failed attempt is logged to Burp's extension error log with the domain, attempt k/N, API id, region
   and cause.
+- **An empty mapping blocks.** With the master switch on, a request to a mapping that is on but has no gateways gets
+  the same 502, saying the mapping has no gateways, and one line in the error log names the domain. It is never sent,
+  so a mapping emptied by mistake cannot leak requests from the operator's own address. To reach the target directly,
+  pause or remove the mapping: a paused mapping, and every mapping while the master switch is off, passes requests
+  through unchanged. MCP reports such a mapping as not `effective`, as it rotates nothing.
 - **A thread-safe gateway list (fixes 3).** `DomainConfig` keeps its gateways in a `CopyOnWriteArrayList`, and its
   strategy in a volatile field. A request takes one snapshot and picks from it; round robin uses `Math.floorMod`, so an
   edit made meanwhile can neither throw nor skew the pick. A fault while picking still ends in a 502.
@@ -76,7 +81,8 @@ page text.
 - Through a gateway URL that is not an `execute-api` stage URL, the request-id check does not apply: Burp's error page
   coming back through one is relayed as its answer, not retried.
 - On a Burp older than 2026.4 the extension can only hand the rewritten request back to Burp. It never sees the
-  outcome there, so there is no retry and no 502.
+  outcome there, so there is no retry and no 502. A request it cannot route, its mapping empty included, is sent to
+  `aws-ip-rotator.invalid`, a host that never resolves.
 
 ## Live checks that confirm the cause, in order
 

@@ -148,11 +148,11 @@ Earlier versions could save one host under two spellings, as two mappings. When 
 
 The project file keeps the separate records until the mappings are next saved, which writes the one merged mapping: adding or removing a domain or gateway, changing a weight or strategy, or toggling the master switch saves them. Pausing or resuming the merged mapping before then updates every one of its records, so the next load gives the same result.
 
-In **Configured Domains**, uncheck **Enabled** to pause just that domain. Recheck it to resume without losing the gateways, weights, or strategy. The setting is saved with the Burp project. New domains and mappings from older projects start checked. The master switch overrides every row but does not change its checkbox. A paused mapping passes new requests through unchanged; it does **not** block them or cancel requests already in flight.
+In **Configured Domains**, uncheck **Enabled** to pause just that domain. Recheck it to resume without losing the gateways, weights, or strategy. The setting is saved with the Burp project. New domains and mappings from older projects start checked. The master switch overrides every row but does not change its checkbox. A paused mapping passes new requests through unchanged; it does **not** block them or cancel requests already in flight. A checked mapping with no gateways is different: while the master switch is on, it blocks its domain's requests with the rotator's 502 (see [Verify](#4-verify)) and never sends them un-rotated. To reach the target directly, pause or remove the mapping.
 
-To share these local settings with MCP, select **Allow MCP to list and change mappings** on this tab. No AWS credentials or connection are required for these two tools. `list_domain_mappings` reports the saved setting (`enabled`) and whether the master switch, mapping, and gateway count currently permit rotation (`effective`). `set_domain_mapping_state` takes one domain from the list, in any case, and an explicit Boolean, and applies the change directly: the checkbox updates and the setting is saved with the project. Neither tool provisions gateways or turns on the master switch. With this opt-in, `test_aws_gateways` can also test every gateway of one mapping by `domain` (see step 5 of the MCP section above). This opt-in is separate from account inventory. The project saves it, and it is on again when the project opens if you left it on.
+To share these local settings with MCP, select **Allow MCP to list and change mappings** on this tab. No AWS credentials or connection are required for these two tools. `list_domain_mappings` reports the saved setting (`enabled`) and whether the master switch, mapping, and gateway count currently permit rotation (`effective`). A checked mapping with no gateways reports `effective: false`, as it rotates nothing, though it blocks its domain's requests. `set_domain_mapping_state` takes one domain from the list, in any case, and an explicit Boolean, and applies the change directly: the checkbox updates and the setting is saved with the project. Neither tool provisions gateways or turns on the master switch. With this opt-in, `test_aws_gateways` can also test every gateway of one mapping by `domain` (see step 5 of the MCP section above). This opt-in is separate from account inventory. The project saves it, and it is on again when the project opens if you left it on.
 
-To import domains without creating gateways: right-click requests > **Send to AWS IP Rotator > Add Domain Mappings**. This creates empty domain entries you can wire up to gateways later.
+To import domains without creating gateways: right-click requests > **Send to AWS IP Rotator > Add Domain Mappings**. This creates empty domain entries you can wire up to gateways later. While the master switch is on, each one answers its domain's requests with the rotator's 502 until it has a gateway; pause it to reach the target directly meanwhile.
 
 ### 4. Verify
 
@@ -200,6 +200,10 @@ The extension sends each rotated request to the gateway itself and answers the c
 
   It is never a 200, and the request is never sent un-rotated to the target, even when the mapping has no gateway
   left to use at that moment.
+- **502 when the mapping has no gateways:** with the master switch on, a request to a checked mapping that has no
+  gateways gets the same kind of 502, saying so (`The domain mapping api.example.com has no gateways.`), and one line
+  in **Errors** names the domain. The request is never sent. To reach the target directly, pause or remove the
+  mapping; with the master switch off or the mapping paused, requests pass through unchanged.
 - **Where failures are logged:** each failed attempt is one line in **Extensions > AWS IP Rotator > Errors** with the
   domain, the attempt (for example `attempt 1/3`), the gateway's API id and region, the cause (the exception's class
   and message, `no response`, or `not an API Gateway response`), the gateway URL, and whether the request was retried
@@ -221,7 +225,7 @@ request back to Burp to send, as earlier versions did:
   an unreadable `HTTP/2` response from rotated domains, so turn that option off in each project on an older Burp.
 - The extension never sees the outcome, so a failed send is neither retried nor answered with the rotator's 502; the
   client gets whatever Burp makes of the failure, often its own "An unknown error occurred." page.
-- A request whose mapping has no usable gateway is sent to `aws-ip-rotator.invalid`, a name that never resolves, so it
+- A request whose mapping has no gateways, or no usable one, is sent to `aws-ip-rotator.invalid`, a name that never resolves, so it
   never reaches its target un-rotated. Burp answers it with its own error page instead of the 502.
 
 ## Stage Name Security
@@ -246,7 +250,7 @@ Use neutral names instead: `v1`, `v2`, `release`, `alpha`, `beta`, `stable`. Sta
 
 **Stage name rejected** — The name is on the blacklist. Use `v1`, `v2`, `release`, `alpha`, or similar neutral names.
 
-**502 Bad Gateway from AWS IP Rotator** — No gateway tried gave an answer. The body lists each gateway tried and its error, and **Extensions > AWS IP Rotator > Errors** has one line per attempt. Errors that keep naming the same gateway point to that gateway: test it with `test_aws_gateways` or remove it from the mapping. Errors spread over every gateway point to the network path from Burp (an upstream proxy, connection limits).
+**502 Bad Gateway from AWS IP Rotator** — No gateway tried gave an answer. The body lists each gateway tried and its error, and **Extensions > AWS IP Rotator > Errors** has one line per attempt. Errors that keep naming the same gateway point to that gateway: test it with `test_aws_gateways` or remove it from the mapping. Errors spread over every gateway point to the network path from Burp (an upstream proxy, connection limits). A body saying the domain mapping has no gateways means the mapping is checked but empty: add a gateway to it, or pause or remove it to reach the target directly.
 
 **403 from AWS** — Refresh the gateway list to confirm it still exists. Check AWS API Gateway quotas (600 per region default). Verify the gateway wasn't deleted from the AWS console.
 

@@ -14,13 +14,17 @@ import java.util.Set;
  * <p>
  * When a gateway gives no answer (the send throws, returns nothing, or, through an execute-api stage URL, returns
  * something that did not come through API Gateway), the request is tried again on another gateway of the same mapping,
- * up to {@link #MAX_ATTEMPTS} gateways in all. When none answers, the client gets a 502 naming the gateways tried.
- * The request is never sent un-rotated to its target. See docs/adr/0001-rotator-sends-and-retries-rotated-requests.md.
+ * up to {@link #MAX_ATTEMPTS} gateways in all. When none answers, the client gets a 502 naming the gateways tried; when
+ * the mapping has no gateways, a 502 saying so. While the mapping is on, its requests are never sent un-rotated to
+ * their target. See docs/adr/0001-rotator-sends-and-retries-rotated-requests.md.
  */
 final class GatewayDispatcher {
     static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(60);
     /** Attempts per request, each on a different gateway of the mapping; fewer when the mapping has fewer gateways. */
     static final int MAX_ATTEMPTS = 3;
+    /** How to reach the target of a mapping that has no gateways. */
+    private static final String EMPTY_ADVICE =
+            "Add a gateway to the mapping, or pause or remove the mapping to send its requests to the target directly.";
 
     /** What the dispatcher reads from the rotator's configuration, on every request. */
     interface Settings {
@@ -120,10 +124,11 @@ final class GatewayDispatcher {
     record Answered<R>(R response) implements Result<R> {}
 
     /**
-     * No gateway answered: each gateway tried, with why it gave no answer (none when no gateway could be used). The
-     * client gets {@link #response()} instead, and the request is never sent un-rotated to the target.
+     * No gateway answered: each gateway tried, with why it gave no answer (none when no gateway could be used).
+     * emptyMapping names the mapping when it had no gateways at all, and is null otherwise. The client gets
+     * {@link #response()} instead, and the request is never sent un-rotated to the target.
      */
-    record BadGateway<R>(HttpVersion version, List<Failure> failures) implements Result<R> {
+    record BadGateway<R>(HttpVersion version, List<Failure> failures, String emptyMapping) implements Result<R> {
         BadGateway {
             failures = List.copyOf(failures);
         }
@@ -135,7 +140,10 @@ final class GatewayDispatcher {
         String response() {
             StringBuilder body = new StringBuilder(
                     "AWS IP Rotator could not get a response through an API Gateway for this request.\n");
-            if (failures.isEmpty()) {
+            if (emptyMapping != null) {
+                body.append("The domain mapping ").append(emptyMapping).append(" has no gateways. ").append(EMPTY_ADVICE)
+                        .append('\n');
+            } else if (failures.isEmpty()) {
                 body.append("No gateway of the domain mapping could be used.\n");
             } else {
                 body.append("Gateways tried:\n");
@@ -177,7 +185,7 @@ final class GatewayDispatcher {
             }
             attempts.failed(gateway, error);
         }
-        return new BadGateway<>(request.version(), attempts.failures());
+        return new BadGateway<>(request.version(), attempts.failures(), attempts.emptyMapping());
     }
 
     /**
@@ -243,6 +251,11 @@ final class GatewayDispatcher {
                 if (gateways == null) {
                     gateways = mapping.getGateways();
                     max = Math.min(MAX_ATTEMPTS, gateways.size());
+                    if (gateways.isEmpty()) {
+                        log.error("[AWS IP Rotator] " + request.host() + ": the domain mapping " + mapping.getDomain()
+                                + " has no gateways, so the request was not sent. " + EMPTY_ADVICE);
+                        return null;
+                    }
                 }
                 GatewayConfig gateway = attempt < max ? mapping.chooseGateway(gateways, tried) : null;
                 if (gateway == null) {
@@ -279,6 +292,11 @@ final class GatewayDispatcher {
         List<Failure> failures() {
             return failures;
         }
+
+        /** The mapping's domain when it had no gateways to try, or null. */
+        String emptyMapping() {
+            return gateways != null && gateways.isEmpty() ? mapping.getDomain() : null;
+        }
     }
 
     /** A gateway that was tried and did not answer, and why. */
@@ -306,11 +324,14 @@ final class GatewayDispatcher {
                 request.host(), outbound.host(), outbound.host(), request.version(), strategy);
     }
 
-    /** The mapping that rotates requests to this host now, or null: master switch off, no mapping, paused or empty. */
+    /**
+     * The mapping that rotates requests to this host now, or null: master switch off, no mapping, or paused. A mapping
+     * that is on but has no gateways is returned too: its requests are refused, never passed through.
+     */
     private DomainConfig activeMapping(String host) {
         if (host == null || !settings.enabled()) return null;
         DomainConfig mapping = settings.mappings().find(host);
-        return mapping != null && mapping.isEffective(true) ? mapping : null;
+        return mapping != null && mapping.isEnabled() ? mapping : null;
     }
 
     private boolean isGatewayHost(String host) {
