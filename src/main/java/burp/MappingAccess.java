@@ -9,12 +9,12 @@ final class MappingAccess {
     private record Entry(String domain, boolean enabled, boolean effective, int gatewayCount) {}
     private record Result(String domain, boolean enabled, boolean effective, String status) {}
     private static final Gson JSON = new Gson();
-    private final MappingStore domains;
+    private final MappingStore mappings;
     private final BooleanSupplier master;
     private final MappingTableModel table;
 
-    MappingAccess(MappingStore domains, BooleanSupplier master, MappingTableModel table) {
-        this.domains = domains;
+    MappingAccess(MappingStore mappings, BooleanSupplier master, MappingTableModel table) {
+        this.mappings = mappings;
         this.master = master;
         this.table = table;
     }
@@ -23,7 +23,7 @@ final class MappingAccess {
         return UiCall.run(() -> {
             requireAccess(active);
             boolean masterEnabled = master.getAsBoolean();
-            var entries = domains.all().stream().map(d -> new Entry(d.getDomain(), d.isEnabled(), d.isEffective(masterEnabled), d.getGatewayCount()))
+            var entries = mappings.all().stream().map(d -> new Entry(d.getDomain(), d.isEnabled(), d.isEffective(masterEnabled), d.getGatewayCount()))
                     .sorted(Comparator.comparing(Entry::domain)).toList();
             return JSON.toJson(Map.of("masterEnabled", masterEnabled, "mappings", entries));
         });
@@ -32,7 +32,7 @@ final class MappingAccess {
     String set(String name, boolean enabled, BooleanSupplier active) {
         return UiCall.run(() -> {
             requireAccess(active);
-            DomainConfig domain = domains.find(name);
+            DomainConfig domain = mappings.find(name);
             if (domain == null) throw new IllegalStateException("Domain mapping not found. Refresh the mapping list.");
             String status = "UNCHANGED";
             if (domain.isEnabled() != enabled) {
@@ -46,7 +46,7 @@ final class MappingAccess {
     java.util.List<GatewayProbe.Gateway> gateways(String name, BooleanSupplier active) {
         return UiCall.run(() -> {
             requireAccess(active);
-            DomainConfig domain = domains.find(name);
+            DomainConfig domain = mappings.find(name);
             if (domain == null) throw new IllegalStateException("Domain mapping not found. Refresh the mapping list.");
             return GatewayProbe.fromMapping(domain.getGateways());
         });

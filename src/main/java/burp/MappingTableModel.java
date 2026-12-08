@@ -6,14 +6,14 @@ import javax.swing.table.DefaultTableModel;
 
 final class MappingTableModel extends DefaultTableModel {
     private static final int ENABLED = 3;
-    private final MappingStore domains;
+    private final MappingStore mappings;
     private final BiConsumer<DomainConfig, Boolean> persist;
 
-    MappingTableModel(MappingStore domains, BiConsumer<DomainConfig, Boolean> persist) {
+    MappingTableModel(MappingStore mappings, BiConsumer<DomainConfig, Boolean> persist) {
         super(new String[]{"Domain", "Gateways", "Strategy", "Enabled"}, 0);
-        this.domains = domains;
+        this.mappings = mappings;
         this.persist = persist;
-        domains.all().forEach(this::addMapping);
+        mappings.all().forEach(this::addMapping);
     }
 
     static int selectedModelRow(JTable table) {
@@ -54,7 +54,7 @@ final class MappingTableModel extends DefaultTableModel {
 
     /** The mapping a row shows, or null when the row's host has no mapping any more. */
     DomainConfig mappingAt(int row) {
-        return domains.find((String) super.getValueAt(row, 0));
+        return mappings.find((String) super.getValueAt(row, 0));
     }
 
     private int rowOf(DomainConfig domain) {

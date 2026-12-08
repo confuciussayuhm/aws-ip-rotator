@@ -32,14 +32,14 @@ final class MappingAddition {
      * A gateway the store refuses is left out, and refused gets the store's reason; the others are still added. So
      * added counts only new gateways and gatewayCount what the mapping holds. The master switch is only read.
      */
-    static Result add(MappingStore domains, Target target, List<GatewayCreation.DeployedGateway> gateways,
+    static Result add(MappingStore mappings, Target target, List<GatewayCreation.DeployedGateway> gateways,
             boolean masterEnabled, Consumer<String> refused) {
-        DomainConfig dc = domains.ensure(target.host());
+        DomainConfig dc = mappings.ensure(target.host());
         int before = dc.getGatewayCount();
         for (GatewayCreation.DeployedGateway g : gateways) {
             if (dc.holdsGatewayFrom(g.region())) continue;
             try {
-                domains.addGateway(dc.getDomain(), new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()), target);
+                mappings.addGateway(dc.getDomain(), new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()), target);
             } catch (IllegalArgumentException e) {
                 refused.accept(e.getMessage());
             }
