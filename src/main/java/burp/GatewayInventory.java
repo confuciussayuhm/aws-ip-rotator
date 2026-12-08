@@ -123,8 +123,7 @@ public final class GatewayInventory {
         if (targetUrl != null && !targetUrl.isEmpty()) {
             if (!kind.equals("REST")) return page.error("FILTER_REST_ONLY");
             try {
-                // Creation removes one terminal slash before appending /{proxy}.
-                target = Target.parse(targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl);
+                target = Target.parseBackend(targetUrl);
             } catch (IllegalArgumentException e) {
                 return page.error("INVALID_TARGET");
             }
@@ -230,7 +229,7 @@ public final class GatewayInventory {
         }
         Target target = null;
         if (targetUrl != null && !targetUrl.isEmpty()) {
-            target = Target.parse(targetUrl.endsWith("/") ? targetUrl.substring(0, targetUrl.length() - 1) : targetUrl);
+            target = Target.parseBackend(targetUrl);
         }
         Target filter = target;
         Predicate<String> named = target == null ? name -> true : target.gatewayName()::equalsIgnoreCase;

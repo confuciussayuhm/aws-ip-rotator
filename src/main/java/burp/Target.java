@@ -45,6 +45,16 @@ record Target(String scheme, String host, int port, String rawPath) {
         return new Target(protocol, host.toLowerCase(Locale.ROOT), port, uri.getRawPath());
     }
 
+    /**
+     * The target a gateway created for text proxies to. Creation removes one terminal slash before it appends
+     * /{proxy}, so text with and without that slash names the same backend.
+     *
+     * @throws IllegalArgumentException with {@link #INVALID} when text is no target
+     */
+    static Target parseBackend(String text) {
+        return parse(text != null && text.endsWith("/") ? text.substring(0, text.length() - 1) : text);
+    }
+
     /** The REST API name this extension gives a gateway for this target: aws_ip_rotator_ and the host with dots as underscores. */
     String gatewayName() {
         return "aws_ip_rotator_" + host.replace('.', '_');
