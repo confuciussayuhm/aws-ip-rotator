@@ -5,7 +5,8 @@ import java.util.function.Consumer;
 
 /**
  * The extension's connection to AWS: the one a project makes when it opens, from the login it saved, and the one Test
- * Connection makes.
+ * Connection makes. It owns them: one the extension stops using, replaced by a test or in use as the extension unloads,
+ * is closed.
  */
 final class AwsSession {
     /** Connects to AWS with a login, or throws saying why it could not. */
@@ -26,6 +27,7 @@ final class AwsSession {
     private final Consumer<String> errors;
     private volatile boolean closed;
     private volatile boolean tested;
+    private AwsIpRotatorManager inUse; // guarded by this; the connection the extension uses, until it is closed
 
     AwsSession(ProjectSettings settings, Connector aws, Executor background, Executor ui, Consumer<String> output,
                Consumer<String> errors) {
@@ -60,9 +62,12 @@ final class AwsSession {
                 return;
             }
             ui.execute(() -> {
-                if (overtaken()) {
-                    manager.close();
-                    return;
+                synchronized (this) {
+                    if (overtaken()) {
+                        manager.close();
+                        return;
+                    }
+                    inUse = manager;
                 }
                 output.accept("Connected to AWS" + saved);
                 connected.use(manager, settings.gatewayAdministration());
@@ -73,22 +78,40 @@ final class AwsSession {
 
     /**
      * Test Connection to AWS: connects with login on the caller's thread. The "Allow MCP gateway inventory, creation and
-     * cleanup" box the project saved is cleared first, whether or not it connects, as the tab clears that box. When it
-     * connects, the project saves login in place of the one it held; when it fails, the saved login stays.
+     * cleanup" box the project saved is cleared first, whether or not it connects, as the tab clears that box. The
+     * connection in use is closed first too, as the tab stops using it before it tests. When it connects, the project
+     * saves login in place of the one it held; when it fails, the saved login stays.
      *
-     * @throws Exception saying why it could not connect
+     * @throws Exception saying why it could not connect, or that the extension unloaded while it connected
      */
     AwsIpRotatorManager test(AwsLogin login) throws Exception {
         tested = true;
         settings.saveGatewayAdministration(false);
+        closeInUse();
         AwsIpRotatorManager manager = aws.connect(login);
+        synchronized (this) {
+            if (closed) {
+                manager.close();
+                throw new IllegalStateException("The extension unloaded while it connected to AWS.");
+            }
+            inUse = manager;
+        }
         settings.saveLogin(login);
         return manager;
     }
 
-    /** On unload: a connection the project's saved login is still making is closed when it arrives, not used. */
-    void close() {
+    /**
+     * On unload: the connection in use is closed, and one the project's saved login or a test is still making is closed
+     * when it arrives, not used.
+     */
+    synchronized void close() {
         closed = true;
+        closeInUse();
+    }
+
+    private synchronized void closeInUse() {
+        if (inUse != null) inUse.close();
+        inUse = null;
     }
 
     // Once the operator tests a connection, or the extension unloads, the one the saved login makes on open is not used.

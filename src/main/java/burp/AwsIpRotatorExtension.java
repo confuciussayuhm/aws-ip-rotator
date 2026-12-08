@@ -163,12 +163,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
         thread.start();
     }
 
-    // On the EDT: the connection the project's saved login made as it opened.
+    // On the EDT: the connection the project's saved login made as it opened. The session closes it as the extension unloads.
     private void useSavedConnection(AwsIpRotatorManager manager, boolean gatewayAdministration) {
-        if (unloaded) {
-            manager.close();
-            return;
-        }
+        if (unloaded) return;
         awsManager = manager;
         allowMcp.setEnabled(bridgeRegistered);
         if (gatewayAdministration && bridgeRegistered) {

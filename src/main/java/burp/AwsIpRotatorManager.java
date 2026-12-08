@@ -590,7 +590,9 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Close the API Gateway client
+     * Closes this connection's own API Gateway client. Gateway work already running on this connection keeps going: it
+     * reaches AWS through regional clients it makes from this connection's credentials, which closing this client leaves
+     * working.
      */
     public void close() {
         if (client != null) {
