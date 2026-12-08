@@ -6,6 +6,8 @@ import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.ProfileCredentialsProvider;
+import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
+import software.amazon.awssdk.identity.spi.IdentityProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.*;
@@ -34,14 +36,22 @@ public class AwsIpRotatorManager {
 
     /** An inventory of this connection's account, which tells targetReads each gateway target it reads. */
     public GatewayInventory inventory(GatewayInventory.TargetReads targetReads) {
-        ApiGatewayClient initialized = client;
-        if (initialized == null) throw new IllegalStateException("AWS client not initialized");
-        var config = initialized.serviceClientConfiguration();
-        return new GatewayInventory(config.region(), new RegionalClients(config.credentialsProvider()), targetReads);
+        return new GatewayInventory(region, regionalClients(), targetReads);
     }
 
     RegionalGatewayCleanup cleanupBackend() {
-        return new RegionalGatewayCleanup(region, new RegionalClients(client.serviceClientConfiguration().credentialsProvider()));
+        return new RegionalGatewayCleanup(region, regionalClients());
+    }
+
+    /** The credentials of this connection, which every regional client it makes carries. */
+    private IdentityProvider<? extends AwsCredentialsIdentity> credentials() {
+        ApiGatewayClient initialized = client;
+        if (initialized == null) throw new IllegalStateException("AWS client not initialized");
+        return initialized.serviceClientConfiguration().credentialsProvider();
+    }
+
+    private RegionalClients regionalClients() {
+        return new RegionalClients(credentials());
     }
 
     /**
@@ -240,7 +250,7 @@ public class AwsIpRotatorManager {
         // Uses the same credentials provider as the main client
         try (ApiGatewayClient tempClient = ApiGatewayClient.builder()
                 .region(targetRegion)
-                .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
+                .credentialsProvider(credentials())
                 .build()) {
 
             String template = getSwaggerTemplate(target);
@@ -375,7 +385,7 @@ public class AwsIpRotatorManager {
             if (client != null) {
                 tempClient = ApiGatewayClient.builder()
                         .region(targetRegion)
-                        .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
+                        .credentialsProvider(credentials())
                         .build();
             } else {
                 return regionGateways;
@@ -441,7 +451,7 @@ public class AwsIpRotatorManager {
         for (int attempt = 1; attempt <= maxAttempts; attempt++) {
             try (ApiGatewayClient tempClient = ApiGatewayClient.builder()
                     .region(targetRegion)
-                    .credentialsProvider(client.serviceClientConfiguration().credentialsProvider())
+                    .credentialsProvider(credentials())
                     .build()) {
                 tempClient.deleteRestApi(request);
                 return;
@@ -464,9 +474,7 @@ public class AwsIpRotatorManager {
      * client made with this connection's credentials, as gateway creation and deletion do.
      */
     GatewayUpdate gatewayUpdate() {
-        ApiGatewayClient initialized = client;
-        if (initialized == null) throw new IllegalStateException("AWS client not initialized");
-        return new GatewayUpdate(new RegionalClients(initialized.serviceClientConfiguration().credentialsProvider())::rest);
+        return new GatewayUpdate(regionalClients()::rest);
     }
 
     /**
