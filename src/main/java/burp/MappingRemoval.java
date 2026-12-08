@@ -3,7 +3,6 @@ package burp;
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Takes a deleted REST API's gateways out of the domain mappings, so no mapping keeps routing to an API that no longer
@@ -27,14 +26,14 @@ final class MappingRemoval {
     }
 
     /** Whether any mapping holds a gateway of the REST API. */
-    static boolean uses(Map<String, DomainConfig> domains, GatewayCleanup.Resource api) {
-        return domains.values().stream().anyMatch(domain -> domain.getGateways().stream().anyMatch(g -> belongsTo(g, api)));
+    static boolean uses(MappingStore domains, GatewayCleanup.Resource api) {
+        return domains.all().stream().anyMatch(domain -> domain.getGateways().stream().anyMatch(g -> belongsTo(g, api)));
     }
 
     /** Removes every gateway of the REST API from every mapping. One result per mapping that changed. */
-    static List<Result> remove(Map<String, DomainConfig> domains, GatewayCleanup.Resource api, boolean masterEnabled) {
+    static List<Result> remove(MappingStore domains, GatewayCleanup.Resource api, boolean masterEnabled) {
         List<Result> changed = new ArrayList<>();
-        for (DomainConfig dc : domains.values()) {
+        for (DomainConfig dc : domains.all()) {
             int removed = 0;
             for (GatewayConfig g : dc.getGateways()) {
                 if (belongsTo(g, api)) {

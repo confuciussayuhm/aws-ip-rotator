@@ -11,9 +11,7 @@ import software.amazon.awssdk.services.apigateway.model.*;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -27,7 +25,7 @@ class ExistingGatewayMappingTest {
 
     private final RotatorAccount account = new RotatorAccount();
     private final List<String> creates = Collections.synchronizedList(new ArrayList<>());
-    private final Map<String, DomainConfig> domains = new LinkedHashMap<>();
+    private final MappingStore domains = new MappingStore();
     private final List<String> errors = Collections.synchronizedList(new ArrayList<>());
     private boolean master = true;
     private final GatewayInventory inventory = account.inventory();
@@ -93,9 +91,7 @@ class ExistingGatewayMappingTest {
     }
 
     @Test void existingGatewayWithoutADeployedStageIsLeftOut() {
-        var held = new DomainConfig(DOMAIN);
-        held.addGateway(new GatewayConfig("https://held.execute-api.ap-south-1.amazonaws.com/v1", "ap-south-1"));
-        domains.put(DOMAIN, held);
+        held("https://held.execute-api.ap-south-1.amazonaws.com/v1", "ap-south-1");
         existing(US, "east1", "prod");
         existing(EU, "undeployed");
 
@@ -273,7 +269,7 @@ class ExistingGatewayMappingTest {
         assertEquals("EXISTS", result(out, 0).get("status").getAsString());
         assertFalse(out.has("mapping"));
         assertTrue(account.stageReads.isEmpty());
-        assertTrue(domains.isEmpty());
+        assertTrue(domains.all().isEmpty());
     }
 
     private JsonObject create(String... regions) { return create(true, regions); }
@@ -296,11 +292,11 @@ class ExistingGatewayMappingTest {
 
     // A gateway already in the target's mapping, as "Use gateway for mapping" puts it there.
     private void held(String url, String region) {
-        domains.computeIfAbsent(DOMAIN, DomainConfig::new).addGateway(new GatewayConfig(url, region));
+        domains.addGateway(DOMAIN, new GatewayConfig(url, region));
     }
 
     private List<String> mappedUrls() {
-        return domains.get(DOMAIN).getGateways().stream().map(GatewayConfig::getGatewayUrl).toList();
+        return domains.find(DOMAIN).getGateways().stream().map(GatewayConfig::getGatewayUrl).toList();
     }
 
     private static JsonObject result(JsonObject out, int i) { return out.getAsJsonArray("results").get(i).getAsJsonObject(); }

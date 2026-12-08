@@ -5,7 +5,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -26,7 +25,7 @@ final class GatewayDispatcher {
     /** What the dispatcher reads from the rotator's configuration, on every request. */
     interface Settings {
         boolean enabled();
-        Map<String, DomainConfig> mappings();
+        MappingStore mappings();
         boolean preserveOriginalHost();
     }
 
@@ -310,13 +309,12 @@ final class GatewayDispatcher {
     /** The mapping that rotates requests to this host now, or null: master switch off, no mapping, paused or empty. */
     private DomainConfig activeMapping(String host) {
         if (host == null || !settings.enabled()) return null;
-        var found = DomainConfig.find(settings.mappings(), host);
-        DomainConfig mapping = found == null ? null : found.getValue();
+        DomainConfig mapping = settings.mappings().find(host);
         return mapping != null && mapping.isEffective(true) ? mapping : null;
     }
 
     private boolean isGatewayHost(String host) {
-        for (DomainConfig mapping : settings.mappings().values()) {
+        for (DomainConfig mapping : settings.mappings().all()) {
             for (GatewayConfig gateway : mapping.getGateways()) {
                 if (gateway != null && host.equalsIgnoreCase(gateway.host())) return true;
             }

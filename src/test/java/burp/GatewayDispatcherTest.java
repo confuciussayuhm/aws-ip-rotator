@@ -5,8 +5,6 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GatewayDispatcherTest {
@@ -16,7 +14,7 @@ class GatewayDispatcherTest {
     private static final String WEST = "https://xyz789hijk.execute-api.eu-west-1.amazonaws.com/v1/";
     private static final String WEST_HOST = "xyz789hijk.execute-api.eu-west-1.amazonaws.com";
 
-    record Settings(boolean enabled, Map<String, DomainConfig> mappings, boolean preserveOriginalHost)
+    record Settings(boolean enabled, MappingStore mappings, boolean preserveOriginalHost)
             implements GatewayDispatcher.Settings {}
 
     private final List<GatewayDispatcher.Outbound> sent = new ArrayList<>();
@@ -40,15 +38,18 @@ class GatewayDispatcherTest {
         return new GatewayDispatcher.Reply<>(response, List.of("Content-Type", "x-amzn-RequestId", "x-amz-apigw-id"));
     }
 
-    private static Map<String, DomainConfig> mapped(String domain, String... gatewayUrls) {
-        DomainConfig config = new DomainConfig(domain);
-        for (String url : gatewayUrls) config.addGateway(new GatewayConfig(url, url.contains(".eu-west-1.") ? "eu-west-1" : "us-east-1"));
-        Map<String, DomainConfig> mappings = new ConcurrentHashMap<>();
-        mappings.put(domain, config);
+    private static MappingStore mapped(String domain, String... gatewayUrls) {
+        return mapped(new MappingStore(), domain, gatewayUrls);
+    }
+
+    /** Adds the domain's mapping to mappings. */
+    private static MappingStore mapped(MappingStore mappings, String domain, String... gatewayUrls) {
+        mappings.ensure(domain);
+        for (String url : gatewayUrls) mappings.addGateway(domain, new GatewayConfig(url, url.contains(".eu-west-1.") ? "eu-west-1" : "us-east-1"));
         return mappings;
     }
 
-    private GatewayDispatcher dispatcher(Map<String, DomainConfig> mappings) {
+    private GatewayDispatcher dispatcher(MappingStore mappings) {
         return new GatewayDispatcher(new Settings(true, mappings, false), log);
     }
 
@@ -100,7 +101,7 @@ class GatewayDispatcherTest {
         var request = request(DOMAIN, "/", "HTTP/1.1");
         var masterOff = new GatewayDispatcher(new Settings(false, mapped(DOMAIN, EAST), false), log).dispatch(request, answering);
         var paused = mapped(DOMAIN, EAST);
-        paused.get(DOMAIN).setEnabled(false);
+        paused.find(DOMAIN).setEnabled(false);
         var whilePaused = dispatcher(paused).dispatch(request, answering);
         var empty = dispatcher(mapped(DOMAIN)).dispatch(request, answering);
 
@@ -111,7 +112,7 @@ class GatewayDispatcherTest {
 
     @Test void passesThroughItsOwnSendWhenItComesBackThroughTheHandlerEvenIfTheGatewayHostIsMapped() {
         var mappings = mapped(DOMAIN, EAST);
-        mappings.putAll(mapped(EAST_HOST.toUpperCase(), WEST));
+        mapped(mappings, EAST_HOST.toUpperCase(), WEST);
         var dispatcher = dispatcher(mappings);
         // Burp passes the rotator's own send through every HTTP handler, the rotator's included.
         GatewayDispatcher.Sender<String> reentering = (outbound, timeout) -> {
@@ -167,8 +168,8 @@ class GatewayDispatcherTest {
                 throw new ArithmeticException("/ by zero");
             }
         };
-        racing.addGateway(new GatewayConfig(EAST, "us-east-1"));
-        Map<String, DomainConfig> mappings = new ConcurrentHashMap<>(Map.of(DOMAIN, racing));
+        var mappings = new MappingStore(name -> racing);
+        mappings.addGateway(DOMAIN, new GatewayConfig(EAST, "us-east-1"));
 
         var result = dispatcher(mappings).dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
 
@@ -363,7 +364,7 @@ class GatewayDispatcherTest {
 
     @Test void retriesFromTheGatewaysTheMappingHadWhenTheRequestArrivedEvenIfItIsEditedMeanwhile() {
         var mappings = mapped(DOMAIN, EAST, WEST);
-        DomainConfig mapping = mappings.get(DOMAIN);
+        DomainConfig mapping = mappings.find(DOMAIN);
         GatewayDispatcher.Sender<String> editedDuringTheSend = (outbound, timeout) -> {
             sent.add(outbound);
             if (outbound.host().equals(EAST_HOST)) {
@@ -383,7 +384,7 @@ class GatewayDispatcherTest {
         var dispatcher = dispatcher(mappings);
         dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
         dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
-        mappings.get(DOMAIN).removeGateway(new GatewayConfig(gateways(3)[2], "us-east-1"));
+        mappings.find(DOMAIN).removeGateway(new GatewayConfig(gateways(3)[2], "us-east-1"));
 
         var result = dispatcher.dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
 
@@ -393,7 +394,7 @@ class GatewayDispatcherTest {
 
     @Test void rotatesSafelyWhileTheMappingIsEditedConcurrently() throws Exception {
         var mappings = mapped(DOMAIN, EAST);
-        DomainConfig mapping = mappings.get(DOMAIN);
+        DomainConfig mapping = mappings.find(DOMAIN);
         var dispatcher = dispatcher(mappings);
         GatewayDispatcher.Sender<String> quiet = (outbound, timeout) -> throughApiGateway("ok");
         var problems = new java.util.concurrent.ConcurrentLinkedQueue<String>();
@@ -437,7 +438,7 @@ class GatewayDispatcherTest {
         for (var strategy : DomainConfig.RotationStrategy.values()) {
             sent.clear();
             var mappings = mapped(DOMAIN, gateways(3));
-            mappings.get(DOMAIN).setStrategy(strategy);
+            mappings.find(DOMAIN).setStrategy(strategy);
 
             var result = dispatcher(mappings).dispatch(request(DOMAIN, "/", "HTTP/1.1"), failing);
 
@@ -451,9 +452,10 @@ class GatewayDispatcherTest {
         DomainConfig emptied = new DomainConfig(DOMAIN) {
             @Override public List<GatewayConfig> getGateways() { return List.of(); }
         };
-        emptied.addGateway(new GatewayConfig(EAST, "us-east-1"));
+        var mappings = new MappingStore(name -> emptied);
+        mappings.addGateway(DOMAIN, new GatewayConfig(EAST, "us-east-1"));
 
-        var result = dispatcher(new ConcurrentHashMap<>(Map.of(DOMAIN, emptied)))
+        var result = dispatcher(mappings)
                 .dispatch(request(DOMAIN, "/", "HTTP/1.1"), answering);
 
         String response = assertInstanceOf(GatewayDispatcher.BadGateway.class, result).response();
@@ -484,7 +486,7 @@ class GatewayDispatcherTest {
 
     @Test void leavesARequestUntouchedForBurpWhenItIsNotTheRotatorsToSend() {
         var mappings = mapped(DOMAIN, EAST);
-        mappings.putAll(mapped(EAST_HOST, WEST));
+        mapped(mappings, EAST_HOST, WEST);
         var dispatcher = dispatcher(mappings);
 
         assertEquals(new GatewayDispatcher.Route.Untouched(), dispatcher.route(request("other.example.com", "/", "HTTP/1.1")));

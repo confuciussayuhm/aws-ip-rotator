@@ -146,7 +146,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private void enableGatewayAdministration(AwsIpRotatorManager manager) {
         GatewayCleanup cleanup = new GatewayCleanup(manager.cleanupBackend(),
                 new GatewayCleanup.Mappings() {
-                    public boolean uses(GatewayCleanup.Resource r) { return UiCall.run(() -> MappingRemoval.uses(config.domainConfigs, r)); }
+                    public boolean uses(GatewayCleanup.Resource r) { return UiCall.run(() -> MappingRemoval.uses(config.mappings, r)); }
                     public boolean editable() { return gatewayAdmin.hasMappingAccess(); }
                     public com.google.gson.JsonArray remove(GatewayCleanup.Resource r) { return removeFromMappings(r); }
                 },
@@ -196,17 +196,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
             List<GatewayCreation.DeployedGateway> gateways, java.util.function.BooleanSupplier active) {
         return UiCall.run(() -> {
             if (unloaded || awsManager != manager || !active.getAsBoolean()) throw new IllegalStateException("Session changed.");
-            var added = MappingAddition.add(config.domainConfigs, target, gateways, config.enabled);
+            var added = MappingAddition.add(config.mappings, target, gateways, config.enabled);
             String key = added.domain();
-            DomainConfig dc = config.domainConfigs.get(key);
-            boolean listed = false;
-            for (int i = 0; i < mappingsTableModel.getRowCount() && !listed; i++) {
-                if (key.equals(mappingsTableModel.getValueAt(i, 0))) {
-                    mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
-                    listed = true;
-                }
-            }
-            if (!listed) mappingsTableModel.addMapping(dc);
+            mappingsTableModel.show(config.mappings.find(key));
             saveDomainMappings();
             refreshMappingDetails.run();
             logging.logToOutput("MCP creation: added " + added.added() + " gateway(s) to mapping " + key);
@@ -219,13 +211,9 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private com.google.gson.JsonArray removeFromMappings(GatewayCleanup.Resource resource) {
         return UiCall.run(() -> {
             var changed = new com.google.gson.JsonArray();
-            for (MappingRemoval.Result m : MappingRemoval.remove(config.domainConfigs, resource, config.enabled)) {
-                for (int i = 0; i < mappingsTableModel.getRowCount(); i++) {
-                    if (m.domain().equals(mappingsTableModel.getValueAt(i, 0))) {
-                        mappingsTableModel.setValueAt(m.gatewayCount(), i, 1);
-                        break;
-                    }
-                }
+            for (MappingRemoval.Result m : MappingRemoval.remove(config.mappings, resource, config.enabled)) {
+                DomainConfig mapping = config.mappings.find(m.domain());
+                if (mapping != null) mappingsTableModel.show(mapping);
                 logging.logToOutput("Removed deleted REST API " + resource.id() + " in " + resource.region() + " from mapping " + m.domain());
                 changed.add(m.toJson());
             }
@@ -260,40 +248,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
         try {
             PersistedObject persistedData = api.persistence().extensionData();
 
-            // Clear existing data
-            for (String key : persistedData.childObjectKeys()) {
-                persistedData.deleteChildObject(key);
-            }
-
             // Save enabled state
             persistedData.setBoolean("enabled", config.enabled);
             persistedData.setBoolean("preserveOriginalHost", config.preserveOriginalHost);
 
-            // Save each domain configuration
-            int domainIndex = 0;
-            for (Map.Entry<String, DomainConfig> entry : config.domainConfigs.entrySet()) {
-                String domain = entry.getKey();
-                DomainConfig domainConfig = entry.getValue();
-
-                PersistedObject domainObj = PersistedObject.persistedObject();
-                domainObj.setString("domain", domain);
-                domainObj.setString("strategy", domainConfig.getStrategy().name());
-                domainObj.setBoolean("enabled", domainConfig.isEnabled());
-
-                // Save gateways for this domain
-                List<GatewayConfig> gateways = domainConfig.getGateways();
-                for (int i = 0; i < gateways.size(); i++) {
-                    GatewayConfig gateway = gateways.get(i);
-                    PersistedObject gatewayObj = PersistedObject.persistedObject();
-                    gatewayObj.setString("url", gateway.getGatewayUrl());
-                    gatewayObj.setString("region", gateway.getRegion());
-                    gatewayObj.setInteger("weight", gateway.getWeight());
-                    domainObj.setChildObject("gateway_" + i, gatewayObj);
-                }
-
-                persistedData.setChildObject("domain_" + domainIndex, domainObj);
-                domainIndex++;
-            }
+            // Only the domain_ records are rewritten; the project's other records stay.
+            config.mappings.save(persistedData, PersistedObject::persistedObject);
 
             logging.logToOutput("Domain mappings saved to project file");
         } catch (Exception e) {
@@ -319,55 +279,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 config.preserveOriginalHost = preserveOriginalHost;
             }
 
-            // Load domain configurations
-            config.domainConfigs.clear();
-            for (String domainKey : persistedData.childObjectKeys()) {
-                if (!domainKey.startsWith("domain_")) {
-                    continue;
-                }
+            // Load domain configurations; hosts saved in several cases merge into one mapping.
+            config.mappings.load(persistedData, logging::logToOutput);
 
-                PersistedObject domainObj = persistedData.getChildObject(domainKey);
-                String domain = domainObj.getString("domain");
-                String strategyName = domainObj.getString("strategy");
-
-                if (domain == null) {
-                    continue;
-                }
-
-                DomainConfig domainConfig = new DomainConfig(domain);
-                domainConfig.setEnabled(MappingPreference.read(domainObj));
-
-                // Set rotation strategy
-                if (strategyName != null) {
-                    try {
-                        domainConfig.setStrategy(DomainConfig.RotationStrategy.valueOf(strategyName));
-                    } catch (IllegalArgumentException e) {
-                        // Use default strategy if invalid
-                    }
-                }
-
-                // Load gateways for this domain
-                for (String gatewayKey : domainObj.childObjectKeys()) {
-                    if (!gatewayKey.startsWith("gateway_")) {
-                        continue;
-                    }
-
-                    PersistedObject gatewayObj = domainObj.getChildObject(gatewayKey);
-                    String url = gatewayObj.getString("url");
-                    String region = gatewayObj.getString("region");
-                    Integer weight = gatewayObj.getInteger("weight");
-
-                    if (url != null && region != null) {
-                        GatewayConfig gateway = new GatewayConfig(url, region, weight != null ? weight : 100);
-                        domainConfig.addGateway(gateway);
-                    }
-                }
-
-                config.domainConfigs.put(domain, domainConfig);
-            }
-
-            if (!config.domainConfigs.isEmpty()) {
-                logging.logToOutput("Loaded " + config.domainConfigs.size() + " domain mapping(s) from project file");
+            if (!config.mappings.all().isEmpty()) {
+                logging.logToOutput("Loaded " + config.mappings.all().size() + " domain mapping(s) from project file");
             }
         } catch (Exception e) {
             logging.logToError("Failed to load domain mappings: " + e.getMessage());
@@ -439,7 +355,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         JPanel domainsPanel = new JPanel(new BorderLayout(5, 5));
         domainsPanel.setBorder(BorderFactory.createTitledBorder("Configured Domains"));
 
-        mappingsTableModel = new MappingTableModel(config.domainConfigs, (domain, enabled) -> {
+        mappingsTableModel = new MappingTableModel(config.mappings, (domain, enabled) -> {
             try {
                 MappingPreference.write(api.persistence().extensionData(), domain, enabled);
             } catch (RuntimeException failure) {
@@ -450,7 +366,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         JCheckBox mappingAccess = new JCheckBox("Allow MCP to list and change mappings");
         mappingAccess.setEnabled(bridgeRegistered);
         mappingAccess.addActionListener(e -> gatewayAdmin.setMappingAccess(mappingAccess.isSelected() && !unloaded
-                ? new MappingAccess(config.domainConfigs, () -> config.enabled, mappingsTableModel) : null));
+                ? new MappingAccess(config.mappings, () -> config.enabled, mappingsTableModel) : null));
         topPanel.add(mappingAccess);
 
         JTable domainsTable = new JTable(mappingsTableModel) {
@@ -524,7 +440,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             if (row >= 0) {
                 String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
+                DomainConfig dc = config.mappings.find(domain);
                 if (dc != null) {
                     updateGatewayDetails(dc, gatewayListModel, strategyCombo);
                 }
@@ -539,7 +455,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             if (row >= 0) {
                 String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
+                DomainConfig dc = config.mappings.find(domain);
                 if (dc != null) {
                     DomainConfig.RotationStrategy newStrategy = (DomainConfig.RotationStrategy) strategyCombo.getSelectedItem();
                     dc.setStrategy(newStrategy);
@@ -559,16 +475,15 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
             if (domain != null && !domain.trim().isEmpty()) {
                 domain = domain.trim();
-                if (config.domainConfigs.containsKey(domain)) {
+                if (config.mappings.find(domain) != null) {
                     JOptionPane.showMessageDialog(mainPanel,
                         "Domain already exists!",
                         "Duplicate Domain",
                         JOptionPane.WARNING_MESSAGE);
                 } else {
-                    DomainConfig dc = new DomainConfig(domain);
-                    config.domainConfigs.put(domain, dc);
+                    DomainConfig dc = config.mappings.ensure(domain);
                     mappingsTableModel.addMapping(dc);
-                    logging.logToOutput("Added domain: " + domain);
+                    logging.logToOutput("Added domain: " + dc.getDomain());
                     saveDomainMappings();
                 }
             }
@@ -585,7 +500,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     JOptionPane.YES_NO_OPTION);
 
                 if (confirm == JOptionPane.YES_OPTION) {
-                    config.domainConfigs.remove(domain);
+                    config.mappings.remove(domain);
                     mappingsTableModel.removeRow(row);
                     gatewayListModel.clear();
                     logging.logToOutput("Removed domain: " + domain);
@@ -601,14 +516,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Clear all button
         clearAllButton.addActionListener(e -> {
-            if (!config.domainConfigs.isEmpty()) {
+            if (!config.mappings.all().isEmpty()) {
                 int confirm = JOptionPane.showConfirmDialog(mainPanel,
                     "Remove all domains and gateways?",
                     "Confirm Clear",
                     JOptionPane.YES_NO_OPTION);
 
                 if (confirm == JOptionPane.YES_OPTION) {
-                    config.domainConfigs.clear();
+                    config.mappings.clear();
                     mappingsTableModel.setRowCount(0);
                     gatewayListModel.clear();
                     logging.logToOutput("Cleared all domain configurations");
@@ -622,7 +537,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             if (row >= 0) {
                 String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
+                DomainConfig dc = config.mappings.find(domain);
                 addGatewayToDomain(dc, domainsTable, row, gatewayListModel);
             } else {
                 JOptionPane.showMessageDialog(mainPanel,
@@ -638,7 +553,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int gatewayIndex = gatewayList.getSelectedIndex();
             if (row >= 0 && gatewayIndex >= 0) {
                 String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
+                DomainConfig dc = config.mappings.find(domain);
                 if (dc != null) {
                     List<GatewayConfig> gateways = dc.getGateways();
                     if (gatewayIndex < gateways.size()) {
@@ -664,7 +579,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int gatewayIndex = gatewayList.getSelectedIndex();
             if (row >= 0 && gatewayIndex >= 0) {
                 String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.domainConfigs.get(domain);
+                DomainConfig dc = config.mappings.find(domain);
                 if (dc != null) {
                     List<GatewayConfig> gateways = dc.getGateways();
                     if (gatewayIndex < gateways.size()) {
@@ -714,7 +629,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             try {
                 new URL(gatewayUrl);
                 GatewayConfig gateway = new GatewayConfig(gatewayUrl, region);
-                dc.addGateway(gateway);
+                config.mappings.addGateway(dc.getDomain(), gateway);
                 mappingsTableModel.setValueAt(dc.getGatewayCount(), row, 1);
                 gatewayListModel.addElement(String.format("%s (%s) [weight: %d%%]",
                     gateway.getGatewayUrl(), gateway.getRegion(), gateway.getWeight()));
@@ -752,7 +667,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 dc.removeGateway(oldGateway);
                 GatewayConfig newGateway = new GatewayConfig(oldGateway.getGatewayUrl(),
                     oldGateway.getRegion(), weight);
-                dc.addGateway(newGateway);
+                config.mappings.addGateway(dc.getDomain(), newGateway);
 
                 // Update display
                 gatewayListModel.set(gatewayIndex, String.format("%s (%s) [weight: %d%%]",
@@ -1863,32 +1778,15 @@ public class AwsIpRotatorExtension implements BurpExtension {
             // Extract region from proxy URL
             String region = extractRegionFromUrl(proxyUrl);
 
-            // Check if domain already exists
-            DomainConfig dc = config.domainConfigs.get(domain);
-            boolean isNewDomain = (dc == null);
-
-            if (dc == null) {
-                dc = new DomainConfig(domain);
-                config.domainConfigs.put(domain, dc);
-            }
-
-            // Add gateway to domain
-            GatewayConfig gateway = new GatewayConfig(proxyUrl, region);
-            dc.addGateway(gateway);
-
-            // Update or add to table
+            // The host's mapping, whatever case the target URL writes the host in
+            boolean isNewDomain = config.mappings.find(domain) == null;
+            config.mappings.addGateway(domain, new GatewayConfig(proxyUrl, region));
+            DomainConfig dc = config.mappings.find(domain);
+            mappingsTableModel.show(dc);
             if (isNewDomain) {
-                mappingsTableModel.addMapping(dc);
-                logging.logToOutput("Created domain " + domain + " and added gateway: " + proxyUrl + " (" + region + ")");
+                logging.logToOutput("Created domain " + dc.getDomain() + " and added gateway: " + proxyUrl + " (" + region + ")");
             } else {
-                // Find and update existing row
-                for (int i = 0; i < mappingsTableModel.getRowCount(); i++) {
-                    if (domain.equals(mappingsTableModel.getValueAt(i, 0))) {
-                        mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
-                        break;
-                    }
-                }
-                logging.logToOutput("Added gateway to existing domain " + domain + ": " + proxyUrl + " (" + region + ")");
+                logging.logToOutput("Added gateway to existing domain " + dc.getDomain() + ": " + proxyUrl + " (" + region + ")");
             }
 
             saveDomainMappings();
@@ -1954,8 +1852,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Build set of already-configured domains (lowercase)
         Set<String> existingDomains = new LinkedHashSet<>();
-        for (String domain : config.domainConfigs.keySet()) {
-            existingDomains.add(domain.toLowerCase());
+        for (DomainConfig mapping : config.mappings.all()) {
+            existingDomains.add(mapping.getDomain());
         }
 
         List<HostInfo> allHosts = new ArrayList<>(hostMap.values());
@@ -2003,8 +1901,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Build set of already-configured domains (lowercase) for case-insensitive check
         Set<String> existingLower = new LinkedHashSet<>();
-        for (String domain : config.domainConfigs.keySet()) {
-            existingLower.add(domain.toLowerCase());
+        for (DomainConfig mapping : config.mappings.all()) {
+            existingLower.add(mapping.getDomain());
         }
 
         List<String> added = new ArrayList<>();
@@ -2014,9 +1912,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             if (existingLower.contains(host)) {
                 skipped.add(host);
             } else {
-                DomainConfig dc = new DomainConfig(host);
-                config.domainConfigs.put(host, dc);
-                mappingsTableModel.addMapping(dc);
+                mappingsTableModel.show(config.mappings.ensure(host));
                 existingLower.add(host);
                 added.add(host);
                 logging.logToOutput("Added domain mapping: " + host);
@@ -2183,20 +2079,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         totalCreated += gateways.size();
                         totalFailed += failuresByHost.getOrDefault(host.domain, Collections.emptyList()).size();
 
-                        // Get or create DomainConfig
-                        DomainConfig dc = config.domainConfigs.get(host.domain);
-                        boolean isNewDomain = (dc == null);
-                        if (dc == null) {
-                            dc = new DomainConfig(host.domain);
-                            config.domainConfigs.put(host.domain, dc);
-                        }
+                        // Get or create the host's mapping
+                        DomainConfig dc = config.mappings.ensure(host.domain);
 
                         // Add each gateway to domain config
                         for (AwsIpRotatorManager.AwsIpRotatorGateway gw : gateways) {
                             String proxyUrl = GatewayConfig.mappingUrl(gw.proxyUrl);
                             String region = extractRegionFromUrl(proxyUrl);
-                            GatewayConfig gc = new GatewayConfig(proxyUrl, region);
-                            dc.addGateway(gc);
+                            config.mappings.addGateway(host.domain, new GatewayConfig(proxyUrl, region));
 
                             // Add to AWS Gateways table
                             gatewaysTableModel.addRow(new Object[]{
@@ -2206,16 +2096,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         }
 
                         // Update or add to Domain Mappings table
-                        if (isNewDomain) {
-                            mappingsTableModel.addMapping(dc);
-                        } else {
-                            for (int i = 0; i < mappingsTableModel.getRowCount(); i++) {
-                                if (host.domain.equals(mappingsTableModel.getValueAt(i, 0))) {
-                                    mappingsTableModel.setValueAt(dc.getGatewayCount(), i, 1);
-                                    break;
-                                }
-                            }
-                        }
+                        mappingsTableModel.show(dc);
                     }
 
                     saveDomainMappings();
@@ -2364,7 +2245,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
      */
     private static class AwsIpRotatorConfig {
         volatile boolean enabled = false;
-        final Map<String, DomainConfig> domainConfigs = new java.util.concurrent.ConcurrentHashMap<>();
+        final MappingStore mappings = new MappingStore();
         volatile boolean preserveOriginalHost = false;
     }
 
@@ -2424,7 +2305,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         private final GatewayDispatcher dispatcher = new GatewayDispatcher(new GatewayDispatcher.Settings() {
             @Override public boolean enabled() { return config.enabled; }
-            @Override public Map<String, DomainConfig> mappings() { return config.domainConfigs; }
+            @Override public MappingStore mappings() { return config.mappings; }
             @Override public boolean preserveOriginalHost() { return config.preserveOriginalHost; }
         }, new GatewayDispatcher.Log() {
             @Override public void output(String message) { logging.logToOutput(message); }

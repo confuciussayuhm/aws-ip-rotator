@@ -2,14 +2,13 @@ package burp;
 
 import com.google.gson.JsonObject;
 import java.util.List;
-import java.util.Map;
 
 /** Adds rotator gateways to the domain mapping of a target URL's host. The caller saves and displays the result. */
 final class MappingAddition {
     private MappingAddition() {}
 
     /**
-     * The mapping after an addition: its domain (the key it is kept under), how many gateways were new to it, how many
+     * The mapping after an addition: its domain (the name it is kept under), how many gateways were new to it, how many
      * it holds, whether it is on, and whether it rotates now (on, with the master switch on and a gateway).
      */
     record Result(String domain, int added, int gatewayCount, boolean enabled, boolean effective) {
@@ -31,17 +30,15 @@ final class MappingAddition {
      * stays in AWS for the operator to add by hand. A gateway whose URL the mapping already holds is not added again.
      * So added counts only new gateways and gatewayCount what the mapping holds. The master switch is only read.
      */
-    static Result add(Map<String, DomainConfig> domains, Target target, List<GatewayCreation.DeployedGateway> gateways,
+    static Result add(MappingStore domains, Target target, List<GatewayCreation.DeployedGateway> gateways,
             boolean masterEnabled) {
-        var currentMapping = DomainConfig.find(domains, target.host());
-        String key = currentMapping != null ? currentMapping.getKey() : target.host();
-        DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
+        DomainConfig dc = domains.ensure(target.host());
         int before = dc.getGatewayCount();
         for (GatewayCreation.DeployedGateway g : gateways) {
             if (dc.holdsGatewayFrom(g.region())) continue;
-            dc.addGateway(new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()));
+            domains.addGateway(dc.getDomain(), new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()));
         }
         int count = dc.getGatewayCount();
-        return new Result(key, count - before, count, dc.isEnabled(), dc.isEffective(masterEnabled));
+        return new Result(dc.getDomain(), count - before, count, dc.isEnabled(), dc.isEffective(masterEnabled));
     }
 }

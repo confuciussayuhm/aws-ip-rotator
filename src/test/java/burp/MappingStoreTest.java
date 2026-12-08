@@ -23,6 +23,16 @@ class MappingStoreTest {
         assertEquals(2, mapping.getGatewayCount());
     }
 
+    @Test void aHostInAnotherCaseFindsAndRemovesItsMappingAndNoOther() {
+        mappings.ensure("api.example.com");
+        mappings.ensure("other.example");
+
+        assertNull(mappings.find("www.example.com"));
+        assertEquals("api.example.com", mappings.remove("API.EXAMPLE.COM").getDomain());
+        assertNull(mappings.find("api.example.com"));
+        assertEquals(List.of("other.example"), names());
+    }
+
     @Test void aProjectHoldingAHostInSeveralCasesLoadsOneMappingUnderTheLowercaseHost() {
         var project = ProjectData.object();
         project.setChildObject("domain_0", saved("API.example.com", false, EAST));

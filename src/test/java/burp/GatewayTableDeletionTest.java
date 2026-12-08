@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class GatewayTableDeletionTest {
     private static final String US = "us-east-1", EU = "eu-west-1";
 
-    private final Map<String, DomainConfig> domains = new LinkedHashMap<>();
+    private final MappingStore domains = new MappingStore();
     private final Map<String, Exception> refusals = new ConcurrentHashMap<>();
     private final List<String> deletedInAws = Collections.synchronizedList(new ArrayList<>());
     private final List<String> rowsRemoved = Collections.synchronizedList(new ArrayList<>());
@@ -84,11 +83,11 @@ class GatewayTableDeletionTest {
     }
 
     private void map(String domain, GatewayConfig... gateways) {
-        DomainConfig dc = domains.computeIfAbsent(domain, DomainConfig::new);
-        for (GatewayConfig g : gateways) dc.addGateway(g);
+        domains.ensure(domain);
+        for (GatewayConfig g : gateways) domains.addGateway(domain, g);
     }
 
     private List<String> mappedUrls(String domain) {
-        return domains.get(domain).getGateways().stream().map(GatewayConfig::getGatewayUrl).toList();
+        return domains.find(domain).getGateways().stream().map(GatewayConfig::getGatewayUrl).toList();
     }
 }

@@ -9,9 +9,7 @@ import software.amazon.awssdk.services.apigateway.model.*;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -98,7 +96,7 @@ class TargetListingTest {
     @Test void creationForAHostWithAnUnderscoreFindsTheUiGatewayCreatesTheRestAndMapsThemAll() {
         add("us-east-1", api("underscore-east", UNDERSCORE_NAME), UNDERSCORE_TARGET + "/{proxy}");
         List<String> creates = new ArrayList<>();
-        Map<String, DomainConfig> domains = new LinkedHashMap<>();
+        var domains = new MappingStore();
         var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
             creates.add(r + " " + t);
             return new GatewayCreation.DeployedGateway(r, "underscore-west", "https://underscore-west.execute-api." + r + ".amazonaws.com/" + s + "/");
@@ -117,7 +115,7 @@ class TargetListingTest {
         assertEquals(2, mapping.get("added").getAsInt());
         assertEquals(List.of("https://underscore-east.execute-api.us-east-1.amazonaws.com/v1",
                 "https://underscore-west.execute-api.eu-west-1.amazonaws.com/v1"),
-                domains.get("my_host.example.com").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
+                domains.find("my_host.example.com").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
     }
 
     // Gateway names are lowercase; an older version named the gateway after the host as typed, and it is still matched.

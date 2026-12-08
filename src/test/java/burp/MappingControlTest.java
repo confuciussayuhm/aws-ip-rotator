@@ -10,38 +10,24 @@ import javax.management.ObjectName;
 import javax.swing.JCheckBox;
 import javax.swing.JTable;
 import javax.swing.SwingUtilities;
-import java.lang.reflect.Proxy;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MappingControlTest {
-    private final DomainConfig a = new DomainConfig("alpha.example"), z = new DomainConfig("zulu.example");
-    private final Map<String, DomainConfig> domains = new LinkedHashMap<>();
-    private final PersistedObject store = store(), alpha = store(), zulu = store();
+    private final MappingStore domains = new MappingStore();
+    private DomainConfig a, z;
+    private final PersistedObject store = ProjectData.object(), alpha = ProjectData.object(), zulu = ProjectData.object();
     private final GatewayAdministration bridge = new GatewayAdministration();
     private boolean master = true;
     private MappingTableModel table;
 
     @BeforeEach void setup() {
-        for (var d : new DomainConfig[]{z, a}) {
-            domains.put(d.getDomain(), d);
-            d.addGateway(new GatewayConfig("https://example.invalid/" + d.getDomain(), "test-region"));
+        for (String host : new String[]{"zulu.example", "alpha.example"}) {
+            domains.addGateway(host, new GatewayConfig("https://example.invalid/" + host, "test-region"));
         }
+        a = domains.find("alpha.example"); z = domains.find("zulu.example");
         alpha.setString("domain", a.getDomain()); zulu.setString("domain", z.getDomain());
         store.setChildObject("domain_1", alpha); store.setChildObject("domain_0", zulu);
         table = new MappingTableModel(domains, (d, enabled) -> MappingPreference.write(store, d, enabled));
-    }
-
-    private static PersistedObject store() {
-        Map<String, Object> values = new HashMap<>();
-        return (PersistedObject) Proxy.newProxyInstance(PersistedObject.class.getClassLoader(), new Class[]{PersistedObject.class}, (proxy, method, args) -> switch (method.getName()) {
-            case "childObjectKeys" -> values.keySet();
-            case "getString", "getBoolean", "getChildObject" -> values.get((String) args[0]);
-            case "setString", "setBoolean", "setChildObject" -> { values.put((String) args[0], args[1]); yield null; }
-            default -> throw new AssertionError(method);
-        });
     }
 
     private void permit() {
@@ -53,14 +39,15 @@ class MappingControlTest {
 
     @Test void sortedCheckboxEditsOnlyTheDisplayedDomainAndPersists() throws Exception {
         SwingUtilities.invokeAndWait(() -> {
-            var view = new JTable(table); view.setAutoCreateRowSorter(true); view.getRowSorter().toggleSortOrder(0);
-            assertEquals(2, view.getRowCount()); assertEquals(a.getDomain(), view.getValueAt(0, 0));
-            view.setRowSelectionInterval(0, 0);
-            assertEquals(1, MappingTableModel.selectedModelRow(view));
-            assertTrue(view.editCellAt(0, 3));
+            var view = new JTable(table); view.setAutoCreateRowSorter(true);
+            view.getRowSorter().toggleSortOrder(0); view.getRowSorter().toggleSortOrder(0);
+            assertEquals(2, view.getRowCount()); assertEquals(a.getDomain(), view.getValueAt(1, 0));
+            view.setRowSelectionInterval(1, 1);
+            assertEquals(0, MappingTableModel.selectedModelRow(view));
+            assertTrue(view.editCellAt(1, 3));
             ((JCheckBox)view.getEditorComponent()).doClick();
             assertFalse(a.isEnabled()); assertTrue(z.isEnabled());
-            assertEquals(false, view.getValueAt(0, 3)); assertEquals(true, view.getValueAt(1, 3));
+            assertEquals(false, view.getValueAt(1, 3)); assertEquals(true, view.getValueAt(0, 3));
         });
         assertFalse(MappingPreference.read(store.getChildObject("domain_1")));
         assertTrue(MappingPreference.read(store.getChildObject("domain_0")));
@@ -69,7 +56,7 @@ class MappingControlTest {
         permit();
         assertFalse(first().get("enabled").getAsBoolean());
         assertEquals("APPLIED", change(true));
-        assertTrue(MappingPreference.read(alpha)); assertEquals(true, table.getValueAt(1, 3));
+        assertTrue(MappingPreference.read(alpha)); assertEquals(true, table.getValueAt(0, 3));
         assertTrue(a.isEffective(true));
     }
 
@@ -87,7 +74,7 @@ class MappingControlTest {
         assertFalse(first().get("effective").getAsBoolean()); assertEquals(1, a.getGatewayCount());
         assertFalse(master); assertTrue(z.isEnabled());
     }
-    @Test void mcpChangesApplyDirectlyButNeedOptInAndAnExactDomain() {
+    @Test void mcpChangesApplyDirectlyButNeedOptInAndAMappedDomainInAnyCase() {
         assertThrows(IllegalStateException.class, bridge::mappingStates);
         assertThrows(IllegalStateException.class, () -> change(false));
         permit();
@@ -99,8 +86,20 @@ class MappingControlTest {
         var resumed = read(bridge.setMappingState(a.getDomain(), true));
         assertTrue(resumed.get("enabled").getAsBoolean()); assertTrue(resumed.get("effective").getAsBoolean());
         assertThrows(IllegalStateException.class, () -> bridge.setMappingState("*", false));
-        assertThrows(IllegalStateException.class, () -> bridge.setMappingState("ALPHA.example", false));
         assertTrue(a.isEnabled()); assertTrue(z.isEnabled());
+        var otherCase = read(bridge.setMappingState("ALPHA.example", false));
+        assertEquals("APPLIED", otherCase.get("status").getAsString()); assertEquals("alpha.example", otherCase.get("domain").getAsString());
+        assertFalse(a.isEnabled()); assertFalse(MappingPreference.read(alpha)); assertTrue(z.isEnabled());
+    }
+    @Test void aGatewayAddedUnderAHostInAnotherCaseUpdatesTheRowOfItsMapping() {
+        domains.addGateway("ALPHA.example", new GatewayConfig("https://example.invalid/second", "test-region"));
+        table.show(domains.find("ALPHA.example"));
+        assertEquals(2, table.getRowCount());
+        assertEquals(2, table.getValueAt(0, 1));
+
+        table.show(domains.ensure("Beta.example"));
+        assertEquals(3, table.getRowCount());
+        assertEquals("beta.example", table.getValueAt(2, 0));
     }
     @Test void revokedAccessCannotChangeMappings() {
         permit();
@@ -111,7 +110,7 @@ class MappingControlTest {
     @Test void missingProjectRecordDoesNotClaimSuccess() {
         alpha.setString("domain", "other.example"); permit();
         assertThrows(IllegalStateException.class, () -> change(false)); assertTrue(a.isEnabled());
-        assertEquals(true, table.getValueAt(1, 3));
+        assertEquals(true, table.getValueAt(0, 3));
     }
     @Test void operationsWorkOnStandardJmxTypesWithoutAnAwsSession() throws Exception {
         var server = MBeanServerFactory.newMBeanServer();

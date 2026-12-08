@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -21,6 +22,16 @@ import java.util.function.Supplier;
  */
 final class MappingStore {
     private final ConcurrentSkipListMap<String, DomainConfig> mappings = new ConcurrentSkipListMap<>();
+    private final Function<String, DomainConfig> newMapping;
+
+    MappingStore() {
+        this(DomainConfig::new);
+    }
+
+    /** newMapping makes the mapping for a name the store holds none for; tests use it to stand in a mapping. */
+    MappingStore(Function<String, DomainConfig> newMapping) {
+        this.newMapping = newMapping;
+    }
 
     /** The name a host's mapping is kept under. */
     static String name(String host) {
@@ -34,7 +45,7 @@ final class MappingStore {
 
     /** The host's mapping, made (enabled, with no gateway) when there is none. */
     DomainConfig ensure(String host) {
-        return mappings.computeIfAbsent(name(host), DomainConfig::new);
+        return mappings.computeIfAbsent(name(host), newMapping);
     }
 
     /**
@@ -44,6 +55,15 @@ final class MappingStore {
      */
     boolean addGateway(String host, GatewayConfig gateway) {
         return ensure(host).addGateway(gateway);
+    }
+
+    /** Removes the host's mapping and returns it, or null when there was none. */
+    DomainConfig remove(String host) {
+        return mappings.remove(name(host));
+    }
+
+    void clear() {
+        mappings.clear();
     }
 
     /** Every mapping, ordered by name. */
@@ -58,7 +78,7 @@ final class MappingStore {
      * merge is logged.
      */
     void load(PersistedObject project, Consumer<String> log) {
-        mappings.clear();
+        clear();
         Map<String, List<String>> savedAs = new LinkedHashMap<>();
         for (PersistedObject saved : children(project, "domain_")) {
             String host = saved.getString("domain");
