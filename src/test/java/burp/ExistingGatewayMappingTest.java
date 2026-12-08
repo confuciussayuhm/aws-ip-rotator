@@ -4,6 +4,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
@@ -201,6 +202,20 @@ class ExistingGatewayMappingTest {
         var mapping = out.getAsJsonObject("mapping");
         assertEquals(1, mapping.get("added").getAsInt());
         assertEquals(2, mapping.get("gatewayCount").getAsInt());
+        assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1",
+                "https://west1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    // A mapping gateway with no region stored counts for the region its execute-api URL names.
+    @ParameterizedTest @NullAndEmptySource
+    void mappingGatewayWithoutAStoredRegionCoversTheRegionItsUrlNames(String storedRegion) {
+        existing(US, "agw", "v1");
+        existing(EU, "west1", "v1");
+        held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", storedRegion);
+
+        var out = create(US, EU);
+
+        assertEquals(1, out.getAsJsonObject("mapping").get("added").getAsInt());
         assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1",
                 "https://west1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
     }

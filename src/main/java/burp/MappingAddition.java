@@ -40,14 +40,10 @@ final class MappingAddition {
         DomainConfig dc = domains.computeIfAbsent(key, DomainConfig::new);
         int before = dc.getGatewayCount();
         for (GatewayCreation.DeployedGateway g : gateways) {
-            if (g.existing() && holdsRegion(dc, g.region())) continue;
+            if (g.existing() && dc.holdsGatewayFrom(g.region())) continue;
             dc.addGateway(new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()));
         }
         int count = dc.getGatewayCount();
         return new Result(key, count - before, count, dc.isEnabled(), dc.isEffective(masterEnabled));
-    }
-
-    private static boolean holdsRegion(DomainConfig dc, String region) {
-        return dc.getGateways().stream().anyMatch(held -> region.equals(held.getRegion()));
     }
 }
