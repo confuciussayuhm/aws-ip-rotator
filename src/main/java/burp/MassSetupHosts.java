@@ -50,10 +50,8 @@ record MassSetupHosts(List<Host> hosts, List<Skipped> skipped) {
      * colon of any other host can never be read as the start of a port.
      */
     private static String url(HttpService service) {
-        String scheme = service.secure() ? "https" : "http";
-        int defaultPort = service.secure() ? 443 : 80;
         String host = service.host();
         if (host.indexOf(':') >= 0 && !host.startsWith("[")) host = "[" + host + "]";
-        return scheme + "://" + host + (service.port() == defaultPort ? "" : ":" + service.port());
+        return Target.origin(service.secure() ? "https" : "http", host, service.port());
     }
 }

@@ -87,10 +87,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         loadDomainMappings();
         // The table and the details pane exist once the UI is built, before AWS can report a change.
         mappingUpdates = new MappingUpdates(config.mappings, () -> config.enabled, mapping -> mappingsTableModel.show(mapping),
-                () -> {
-                    saveDomainMappings();
-                    refreshMappingDetails.run();
-                }, logging::logToOutput);
+                this::mappingsChanged, logging::logToOutput);
 
         // The AWS Configuration settings and MCP opt-ins this project saved; the tabs fill from them as they are built.
         settings = new ProjectSettings(api.persistence().extensionData(), PersistedObject::persistedObject);
@@ -234,9 +231,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             var added = MappingAddition.add(config.mappings, target, gateways, config.enabled,
                     reason -> logging.logToError("MCP creation: left a gateway out of mapping " + target.host() + ": " + reason));
             String key = added.domain();
-            mappingsTableModel.show(config.mappings.find(key));
-            saveDomainMappings();
-            refreshMappingDetails.run();
+            mappingsChanged(config.mappings.find(key));
             logging.logToOutput("MCP creation: added " + added.added() + " gateway(s) to mapping " + key);
             return added.toJson();
         });
@@ -478,8 +473,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         refreshMappingDetails = () -> {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             if (row >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.mappings.find(domain);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
                 if (dc != null) {
                     updateGatewayDetails(dc, gatewayListModel, strategyCombo);
                 }
@@ -493,13 +487,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
         strategyCombo.addActionListener(e -> {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             if (row >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.mappings.find(domain);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
                 if (dc != null) {
                     DomainConfig.RotationStrategy newStrategy = (DomainConfig.RotationStrategy) strategyCombo.getSelectedItem();
                     dc.setStrategy(newStrategy);
                     mappingsTableModel.setValueAt(newStrategy.toString(), row, 2);
-                    logging.logToOutput("Changed rotation strategy for " + domain + " to " + newStrategy);
+                    logging.logToOutput("Changed rotation strategy for " + dc.getDomain() + " to " + newStrategy);
                     saveDomainMappings();
                 }
             }
@@ -575,8 +568,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         addGatewayButton.addActionListener(e -> {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             if (row >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.mappings.find(domain);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
                 if (dc != null) addGatewayToDomain(dc.getDomain());
             } else {
                 JOptionPane.showMessageDialog(mainPanel,
@@ -591,8 +583,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             int gatewayIndex = gatewayList.getSelectedIndex();
             if (row >= 0 && gatewayIndex >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.mappings.find(domain);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
                 if (dc != null) {
                     List<GatewayConfig> gateways = dc.getGateways();
                     if (gatewayIndex < gateways.size()) {
@@ -600,7 +591,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         dc.removeGateway(gateway);
                         gatewayListModel.remove(gatewayIndex);
                         mappingsTableModel.setValueAt(dc.getGatewayCount(), row, 1);
-                        logging.logToOutput("Removed gateway from " + domain + ": " + gateway.getGatewayUrl());
+                        logging.logToOutput("Removed gateway from " + dc.getDomain() + ": " + gateway.getGatewayUrl());
                         saveDomainMappings();
                     }
                 }
@@ -617,8 +608,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             int row = MappingTableModel.selectedModelRow(domainsTable);
             int gatewayIndex = gatewayList.getSelectedIndex();
             if (row >= 0 && gatewayIndex >= 0) {
-                String domain = (String) mappingsTableModel.getValueAt(row, 0);
-                DomainConfig dc = config.mappings.find(domain);
+                DomainConfig dc = mappingsTableModel.mappingAt(row);
                 if (dc != null) {
                     List<GatewayConfig> gateways = dc.getGateways();
                     if (gatewayIndex < gateways.size()) {
@@ -710,7 +700,13 @@ public class AwsIpRotatorExtension implements BurpExtension {
             return;
         }
         logging.logToOutput("Added gateway to " + domain + ": " + gateway.getGatewayUrl() + " (region: " + gateway.getRegion() + ")");
-        mappingsTableModel.show(config.mappings.find(domain));
+        mappingsChanged(config.mappings.find(domain));
+    }
+
+    // On the event thread, after mappings changed: the table shows each changed one's gateway count, the mappings are
+    // saved with the project, and the selected mapping's details show its gateways again.
+    private void mappingsChanged(DomainConfig... changed) {
+        for (DomainConfig mapping : changed) mappingsTableModel.show(mapping);
         saveDomainMappings();
         refreshMappingDetails.run();
     }

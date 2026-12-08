@@ -40,8 +40,7 @@ record Target(String scheme, String host, int port, String rawPath) {
         // With no user info, the authority starts with the host, underscores included.
         String host = authority.substring(0, readableAuthority.getHost().length());
         String protocol = scheme.toLowerCase(Locale.ROOT);
-        int defaultPort = protocol.equals("https") ? 443 : 80;
-        int port = readableAuthority.getPort() == -1 ? defaultPort : readableAuthority.getPort();
+        int port = readableAuthority.getPort() == -1 ? defaultPort(protocol) : readableAuthority.getPort();
         return new Target(protocol, host.toLowerCase(Locale.ROOT), port, uri.getRawPath());
     }
 
@@ -77,10 +76,18 @@ record Target(String scheme, String host, int port, String rawPath) {
                 + "host through each of its gateways, so a gateway serves a whole host" : null;
     }
 
-    /** The target as a URL: scheme://host, :port when it is not the scheme's default, then the path. */
+    /** The target as a URL: {@link #origin}, then the path. */
     String url() {
-        int defaultPort = scheme.equals("https") ? 443 : 80;
-        return scheme + "://" + host + (port == defaultPort ? "" : ":" + port) + rawPath;
+        return origin(scheme, host, port) + rawPath;
+    }
+
+    /** scheme://host, then :port when it is not the default port of scheme, http or https in lower case. */
+    static String origin(String scheme, String host, int port) {
+        return scheme + "://" + host + (port == defaultPort(scheme) ? "" : ":" + port);
+    }
+
+    private static int defaultPort(String scheme) {
+        return scheme.equals("https") ? 443 : 80;
     }
 
     /** The REST API name this extension gives a gateway for this target: aws_ip_rotator_ and the host with dots as underscores. */
