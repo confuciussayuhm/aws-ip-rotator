@@ -2347,40 +2347,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
-     * Delete a gateway
-     */
-    private void deleteGateway(String apiId, String name) {
-        if (awsManager == null) {
-            return;
-        }
-
-        int confirm = JOptionPane.showConfirmDialog(mainPanel,
-            "Delete gateway " + name + " (" + apiId + ")?\n\n" +
-            "This will permanently delete the API Gateway from AWS.",
-            "Confirm Delete",
-            JOptionPane.YES_NO_OPTION,
-            JOptionPane.WARNING_MESSAGE);
-
-        if (confirm == JOptionPane.YES_OPTION) {
-            boolean success = awsManager.deleteGateway(apiId);
-
-            if (success) {
-                logging.logToOutput("Deleted gateway: " + apiId);
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Gateway deleted successfully!",
-                    "Success",
-                    JOptionPane.INFORMATION_MESSAGE);
-                refreshGatewayList();
-            } else {
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Failed to delete gateway: " + awsManager.getLastError(),
-                    "Error",
-                    JOptionPane.ERROR_MESSAGE);
-            }
-        }
-    }
-
-    /**
      * Simple holder for a domain and its target URL (used by mass gateway setup)
      */
     private static class HostInfo {

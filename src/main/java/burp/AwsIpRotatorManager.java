@@ -481,27 +481,6 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * Delete a AWS IP Rotator gateway in the current region
-     */
-    public boolean deleteGateway(String apiId) {
-        return deleteGatewayInRegion(apiId, region.id());
-    }
-
-    /**
-     * Delete a AWS IP Rotator gateway in a specific region. Convenience boolean wrapper around
-     * {@link #deleteGatewayInRegionOrThrow(String, String)} for single, non-concurrent deletes.
-     */
-    public boolean deleteGatewayInRegion(String apiId, String regionName) {
-        try {
-            deleteGatewayInRegionOrThrow(apiId, regionName);
-            return true;
-        } catch (Exception e) {
-            lastError = "Failed to delete gateway in region " + regionName + ": " + e.getMessage();
-            return false;
-        }
-    }
-
-    /**
      * Delete a gateway in a specific region, retrying with exponential backoff + jitter when AWS
      * throttles the API Gateway control plane ({@link TooManyRequestsException}). Throws the real
      * exception on non-throttling errors, or once retries are exhausted — so callers can report the
