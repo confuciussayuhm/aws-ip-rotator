@@ -34,7 +34,7 @@ final class MappingRemoval {
     static List<Result> remove(MappingStore mappings, GatewayCleanup.Resource api, boolean masterEnabled) {
         List<Result> changed = new ArrayList<>();
         for (DomainConfig dc : mappings.all()) {
-            int removed = dc.removeGatewaysOf(api);
+            int removed = mappings.removeGatewaysOf(dc.getDomain(), api);
             if (removed > 0) changed.add(new Result(dc.getDomain(), removed, dc.getGatewayCount(), dc.isEffective(masterEnabled)));
         }
         return changed;

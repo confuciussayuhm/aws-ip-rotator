@@ -69,7 +69,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
     private JPanel mainPanel;
     private DefaultTableModel gatewaysTableModel;
     private MappingTableModel mappingsTableModel;
-    private Runnable refreshMappingDetails = () -> { };
+    private MappingGatewayList gatewayRows;
     private MappingUpdates mappingUpdates;
     private JButton refreshButton;
     private JButton deleteButton;
@@ -88,6 +88,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
         // The table and the details pane exist once the UI is built, before AWS can report a change.
         mappingUpdates = new MappingUpdates(config.mappings, () -> config.enabled, mapping -> mappingsTableModel.show(mapping),
                 this::mappingsChanged, logging::logToOutput);
+        // The Domain Mappings gateway list follows the store, so it shows every change to the selected mapping.
+        gatewayRows = new MappingGatewayList(config.mappings);
 
         // The AWS Configuration settings and MCP opt-ins this project saved; the tabs fill from them as they are built.
         settings = new ProjectSettings(api.persistence().extensionData(), PersistedObject::persistedObject);
@@ -437,10 +439,26 @@ public class AwsIpRotatorExtension implements BurpExtension {
         JPanel detailsPanel = new JPanel(new BorderLayout(5, 5));
         detailsPanel.setBorder(BorderFactory.createTitledBorder("Gateway Details"));
 
-        // Gateway list
-        DefaultListModel<String> gatewayListModel = new DefaultListModel<>();
-        JList<String> gatewayList = new JList<>(gatewayListModel);
+        // Gateway list: the selected mapping's gateways, in the mapping's order, whoever changes the mapping
+        DefaultListModel<GatewayConfig> gatewayListModel = new DefaultListModel<>();
+        JList<GatewayConfig> gatewayList = new JList<>(gatewayListModel);
         gatewayList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        gatewayList.setCellRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean selected, boolean focused) {
+                GatewayConfig g = (GatewayConfig) value;
+                String text = String.format("%s (%s) [weight: %d%%]", g.getGatewayUrl(), g.getRegion(), g.getWeight());
+                return super.getListCellRendererComponent(list, text, index, selected, focused);
+            }
+        });
+        // The selected gateway stays selected while the rows change around it, such as after a weight edit.
+        gatewayRows.onChange(() -> {
+            GatewayConfig chosen = gatewayList.getSelectedValue();
+            gatewayListModel.clear();
+            gatewayListModel.addAll(gatewayRows.rows());
+            int row = chosen == null ? -1 : gatewayRows.rows().indexOf(chosen);
+            if (row >= 0) gatewayList.setSelectedIndex(row);
+        });
         JScrollPane gatewayScrollPane = new JScrollPane(gatewayList);
         detailsPanel.add(gatewayScrollPane, BorderLayout.CENTER);
 
@@ -469,18 +487,13 @@ public class AwsIpRotatorExtension implements BurpExtension {
         splitPane.setRightComponent(detailsPanel);
         panel.add(splitPane, BorderLayout.CENTER);
 
-        // Domain selection handler
-        refreshMappingDetails = () -> {
-            int row = MappingTableModel.selectedModelRow(domainsTable);
-            if (row >= 0) {
-                DomainConfig dc = mappingsTableModel.mappingAt(row);
-                if (dc != null) {
-                    updateGatewayDetails(dc, gatewayListModel, strategyCombo);
-                }
-            }
-        };
+        // Domain selection handler: the gateway list and the strategy show the selected mapping's
         domainsTable.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) refreshMappingDetails.run();
+            if (e.getValueIsAdjusting()) return;
+            int row = MappingTableModel.selectedModelRow(domainsTable);
+            DomainConfig dc = row >= 0 ? mappingsTableModel.mappingAt(row) : null;
+            gatewayRows.select(dc == null ? null : dc.getDomain());
+            if (dc != null) strategyCombo.setSelectedItem(dc.getStrategy());
         });
 
         // Strategy change handler
@@ -534,7 +547,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 if (confirm == JOptionPane.YES_OPTION) {
                     config.mappings.remove(domain);
                     mappingsTableModel.removeRow(row);
-                    gatewayListModel.clear();
                     logging.logToOutput("Removed domain: " + domain);
                     saveDomainMappings();
                 }
@@ -557,7 +569,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 if (confirm == JOptionPane.YES_OPTION) {
                     config.mappings.clear();
                     mappingsTableModel.setRowCount(0);
-                    gatewayListModel.clear();
                     logging.logToOutput("Cleared all domain configurations");
                     saveDomainMappings();
                 }
@@ -578,65 +589,38 @@ public class AwsIpRotatorExtension implements BurpExtension {
             }
         });
 
-        // Remove gateway button
+        // Remove gateway button: the list's rows are the mapping's gateways, so the selected row is the gateway removed
         removeGatewayButton.addActionListener(e -> {
             int row = MappingTableModel.selectedModelRow(domainsTable);
-            int gatewayIndex = gatewayList.getSelectedIndex();
-            if (row >= 0 && gatewayIndex >= 0) {
-                DomainConfig dc = mappingsTableModel.mappingAt(row);
-                if (dc != null) {
-                    List<GatewayConfig> gateways = dc.getGateways();
-                    if (gatewayIndex < gateways.size()) {
-                        GatewayConfig gateway = gateways.get(gatewayIndex);
-                        dc.removeGateway(gateway);
-                        gatewayListModel.remove(gatewayIndex);
-                        mappingsTableModel.setValueAt(dc.getGatewayCount(), row, 1);
-                        logging.logToOutput("Removed gateway from " + dc.getDomain() + ": " + gateway.getGatewayUrl());
-                        saveDomainMappings();
-                    }
-                }
-            } else {
+            DomainConfig dc = row >= 0 ? mappingsTableModel.mappingAt(row) : null;
+            GatewayConfig gateway = dc == null ? null : gatewayRows.remove(gatewayList.getSelectedIndex());
+            if (gateway == null) {
                 JOptionPane.showMessageDialog(mainPanel,
                     "Please select a domain and gateway to remove",
                     "No Selection",
                     JOptionPane.WARNING_MESSAGE);
+                return;
             }
+            logging.logToOutput("Removed gateway from " + dc.getDomain() + ": " + gateway.getGatewayUrl());
+            mappingsChanged(dc);
         });
 
         // Edit weight button
         editWeightButton.addActionListener(e -> {
             int row = MappingTableModel.selectedModelRow(domainsTable);
-            int gatewayIndex = gatewayList.getSelectedIndex();
-            if (row >= 0 && gatewayIndex >= 0) {
-                DomainConfig dc = mappingsTableModel.mappingAt(row);
-                if (dc != null) {
-                    List<GatewayConfig> gateways = dc.getGateways();
-                    if (gatewayIndex < gateways.size()) {
-                        editGatewayWeight(dc, gatewayIndex, gatewayListModel);
-                    }
-                }
-            } else {
+            DomainConfig dc = row >= 0 ? mappingsTableModel.mappingAt(row) : null;
+            GatewayConfig gateway = gatewayList.getSelectedValue();
+            if (dc == null || gateway == null) {
                 JOptionPane.showMessageDialog(mainPanel,
                     "Please select a gateway to edit weight",
                     "No Selection",
                     JOptionPane.WARNING_MESSAGE);
+                return;
             }
+            editGatewayWeight(dc, gateway);
         });
 
         return panel;
-    }
-
-    /**
-     * Update gateway details panel for selected domain
-     */
-    private void updateGatewayDetails(DomainConfig dc, DefaultListModel<String> gatewayListModel,
-                                      JComboBox<DomainConfig.RotationStrategy> strategyCombo) {
-        gatewayListModel.clear();
-        for (GatewayConfig gateway : dc.getGateways()) {
-            gatewayListModel.addElement(String.format("%s (%s) [weight: %d%%]",
-                gateway.getGatewayUrl(), gateway.getRegion(), gateway.getWeight()));
-        }
-        strategyCombo.setSelectedItem(dc.getStrategy());
     }
 
     /**
@@ -688,10 +672,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     // On the event thread. The store refuses a URL the rotator cannot send to, or a gateway whose target, when known,
-    // has a path, saying why.
+    // has a path, saying why. A URL the mapping already holds adds nothing, and the operator is told so.
     private void addGatewayToDomain(String domain, GatewayConfig gateway, Target target) {
+        MappingGatewayList.Addition addition;
         try {
-            config.mappings.addGateway(domain, gateway, target);
+            addition = gatewayRows.add(domain, gateway, target);
         } catch (IllegalArgumentException ex) {
             JOptionPane.showMessageDialog(mainPanel,
                 ex.getMessage(),
@@ -699,25 +684,29 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 JOptionPane.ERROR_MESSAGE);
             return;
         }
-        logging.logToOutput("Added gateway to " + domain + ": " + gateway.getGatewayUrl() + " (region: " + gateway.getRegion() + ")");
+        if (!addition.added()) {
+            JOptionPane.showMessageDialog(mainPanel,
+                addition.message(),
+                "Gateway Already Mapped",
+                JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        logging.logToOutput(addition.message());
         mappingsChanged(config.mappings.find(domain));
     }
 
-    // On the event thread, after mappings changed: the table shows each changed one's gateway count, the mappings are
-    // saved with the project, and the selected mapping's details show its gateways again.
+    // On the event thread, after mappings changed: the table shows each changed one's gateway count, and the mappings
+    // are saved with the project. The gateway list follows the store by itself.
     private void mappingsChanged(DomainConfig... changed) {
         for (DomainConfig mapping : changed) mappingsTableModel.show(mapping);
         saveDomainMappings();
-        refreshMappingDetails.run();
     }
 
     /**
-     * Edit gateway weight
+     * Edit Weight for gateway, the selected row of the mapping's gateway list. The gateway keeps its place in the mapping
+     * and in the list.
      */
-    private void editGatewayWeight(DomainConfig dc, int gatewayIndex, DefaultListModel<String> gatewayListModel) {
-        List<GatewayConfig> gateways = dc.getGateways();
-        GatewayConfig oldGateway = gateways.get(gatewayIndex);
-
+    private void editGatewayWeight(DomainConfig dc, GatewayConfig gateway) {
         String weightStr = JOptionPane.showInputDialog(mainPanel,
             "Enter weight (1-100):",
             "Edit Gateway Weight",
@@ -730,14 +719,18 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     throw new NumberFormatException();
                 }
 
-                // Change the weight in place: the gateway keeps its place in the mapping and is not added again
-                config.mappings.setWeight(dc.getDomain(), oldGateway.getGatewayUrl(), weight);
+                // Change the weight in place: the gateway keeps its place in the mapping and is not added again. The
+                // dialog lets other changes run meanwhile, so the gateway is named by its URL, not its row.
+                if (!gatewayRows.setWeight(gateway, weight)) {
+                    JOptionPane.showMessageDialog(mainPanel,
+                        "The mapping " + dc.getDomain() + " no longer holds the gateway " + gateway.getGatewayUrl()
+                            + ", so its weight was not changed.",
+                        "Weight Not Changed",
+                        JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
 
-                // Update display
-                gatewayListModel.set(gatewayIndex, String.format("%s (%s) [weight: %d%%]",
-                    oldGateway.getGatewayUrl(), oldGateway.getRegion(), weight));
-
-                logging.logToOutput("Updated gateway weight for " + dc.getDomain() + ": " + oldGateway.getGatewayUrl() + " to " + weight + "%");
+                logging.logToOutput("Updated gateway weight for " + dc.getDomain() + ": " + gateway.getGatewayUrl() + " to " + weight + "%");
                 saveDomainMappings();
             } catch (NumberFormatException ex) {
                 JOptionPane.showMessageDialog(mainPanel,
@@ -1858,8 +1851,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
      * Adds a listed gateway to the mapping of its target's host, through the store's check on its target. The caller
      * saves the mappings.
      *
-     * @throws IllegalArgumentException saying why the gateway was not added: its target is no HTTP(S) URL, or it was
-     *         made for a path of its host
+     * @throws IllegalArgumentException saying why the gateway was not added: its target is no HTTP(S) URL, it was made
+     *         for a path of its host, or the mapping already holds it
      */
     private void useGatewayForMapping(String targetUrl, String proxyUrl) {
         proxyUrl = GatewayConfig.mappingUrl(proxyUrl);
@@ -1874,7 +1867,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // The host's mapping, whatever case the target URL writes the host in
         boolean isNewDomain = config.mappings.find(domain) == null;
-        config.mappings.addGateway(domain, new GatewayConfig(proxyUrl, region), target);
+        var addition = gatewayRows.add(domain, new GatewayConfig(proxyUrl, region), target);
+        if (!addition.added()) throw new IllegalArgumentException(addition.message());
         DomainConfig dc = config.mappings.find(domain);
         mappingsTableModel.show(dc);
         if (isNewDomain) {
