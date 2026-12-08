@@ -2,6 +2,7 @@ package burp;
 
 import com.google.gson.JsonObject;
 import java.util.List;
+import java.util.function.Consumer;
 
 /** Adds rotator gateways to the domain mapping of a target URL's host. The caller saves and displays the result. */
 final class MappingAddition {
@@ -28,15 +29,20 @@ final class MappingAddition {
      * A missing mapping is created, enabled. No gateway is added to a mapping that already holds a gateway from its
      * region, whether the run created it or found it: the mapping's gateway for that region stands, and a created one
      * stays in AWS for the operator to add by hand. A gateway whose URL the mapping already holds is not added again.
-     * So added counts only new gateways and gatewayCount what the mapping holds. The master switch is only read.
+     * A gateway the store refuses is left out, and refused gets the store's reason; the others are still added. So
+     * added counts only new gateways and gatewayCount what the mapping holds. The master switch is only read.
      */
     static Result add(MappingStore domains, Target target, List<GatewayCreation.DeployedGateway> gateways,
-            boolean masterEnabled) {
+            boolean masterEnabled, Consumer<String> refused) {
         DomainConfig dc = domains.ensure(target.host());
         int before = dc.getGatewayCount();
         for (GatewayCreation.DeployedGateway g : gateways) {
             if (dc.holdsGatewayFrom(g.region())) continue;
-            domains.addGateway(dc.getDomain(), new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()), target);
+            try {
+                domains.addGateway(dc.getDomain(), new GatewayConfig(GatewayConfig.mappingUrl(g.proxyUrl()), g.region()), target);
+            } catch (IllegalArgumentException e) {
+                refused.accept(e.getMessage());
+            }
         }
         int count = dc.getGatewayCount();
         return new Result(dc.getDomain(), count - before, count, dc.isEnabled(), dc.isEffective(masterEnabled));

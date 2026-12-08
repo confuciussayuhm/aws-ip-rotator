@@ -196,7 +196,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
             List<GatewayCreation.DeployedGateway> gateways, java.util.function.BooleanSupplier active) {
         return UiCall.run(() -> {
             if (unloaded || awsManager != manager || !active.getAsBoolean()) throw new IllegalStateException("Session changed.");
-            var added = MappingAddition.add(config.mappings, target, gateways, config.enabled);
+            var added = MappingAddition.add(config.mappings, target, gateways, config.enabled,
+                    reason -> logging.logToError("MCP creation: left a gateway out of mapping " + target.host() + ": " + reason));
             String key = added.domain();
             mappingsTableModel.show(config.mappings.find(key));
             saveDomainMappings();

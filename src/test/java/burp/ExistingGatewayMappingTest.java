@@ -280,11 +280,29 @@ class ExistingGatewayMappingTest {
         held("https://bgw.execute-api.eu-west-1.amazonaws.com/v1", EU);
         var made = List.of(new GatewayCreation.DeployedGateway(US, "pathgw", "https://pathgw.execute-api.us-east-1.amazonaws.com/v1/"));
 
-        var e = assertThrows(IllegalArgumentException.class,
-                () -> MappingAddition.add(domains, Target.parse(TARGET + "/base"), made, master));
+        var refused = new ArrayList<String>();
 
-        assertTrue(e.getMessage().contains("/base"), e.getMessage());
+        var result = MappingAddition.add(domains, Target.parse(TARGET + "/base"), made, master, refused::add);
+
+        assertEquals(0, result.added());
+        assertEquals(1, refused.size());
+        assertTrue(refused.get(0).contains("/base"), refused.get(0));
         assertEquals(List.of("https://bgw.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @Test void aGatewayTheStoreRefusesIsLeftOutAndReportedAndTheOthersJoinTheMapping() {
+        var made = List.of(
+                new GatewayCreation.DeployedGateway(US, "ftpgw", "ftp://ftpgw.execute-api.us-east-1.amazonaws.com/v1/"),
+                new GatewayCreation.DeployedGateway(EU, "west1", "https://west1.execute-api.eu-west-1.amazonaws.com/v1/"));
+        var refused = new ArrayList<String>();
+
+        var result = MappingAddition.add(domains, Target.parse(TARGET), made, master, refused::add);
+
+        assertEquals(1, result.added());
+        assertEquals(1, result.gatewayCount());
+        assertEquals(List.of("https://west1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+        assertEquals(1, refused.size());
+        assertTrue(refused.get(0).contains("has the scheme ftp"), refused.get(0));
     }
 
     @Test void masterSwitchOffStaysOffAndTheNewMappingIsNotEffective() {
@@ -333,7 +351,7 @@ class ExistingGatewayMappingTest {
             String id = "new" + r.replace("-", "");
             existing(t, r, id, Instant.EPOCH, s);
             return new GatewayCreation.DeployedGateway(r, id, "https://" + id + ".execute-api." + r + ".amazonaws.com/" + s + "/");
-        }, (t, gateways, active) -> MappingAddition.add(domains, t, gateways, master).toJson(), () -> true, errors::add);
+        }, (t, gateways, active) -> MappingAddition.add(domains, t, gateways, master, errors::add).toJson(), () -> true, errors::add);
         return JsonParser.parseString(creation.create(target, "v1", regions, addToMapping, () -> true)).getAsJsonObject();
     }
 

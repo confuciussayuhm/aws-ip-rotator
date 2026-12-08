@@ -100,7 +100,7 @@ class TargetListingTest {
         var creation = new GatewayCreation(inventory::creationPage, inventory::proxyUrl, (t, r, s) -> {
             creates.add(r + " " + t);
             return new GatewayCreation.DeployedGateway(r, "underscore-west", "https://underscore-west.execute-api." + r + ".amazonaws.com/" + s + "/");
-        }, (t, g, active) -> MappingAddition.add(domains, t, g, true).toJson(), () -> true, e -> fail(e));
+        }, (t, g, active) -> MappingAddition.add(domains, t, g, true, e -> fail(e)).toJson(), () -> true, e -> fail(e));
 
         var out = JsonParser.parseString(creation.create(UNDERSCORE_TARGET, "v1", new String[]{"us-east-1", "eu-west-1"}, true, () -> true))
                 .getAsJsonObject();
