@@ -105,16 +105,14 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * The REST API name this extension gives a gateway for targetUrl ({@link Target#gatewayName}); aws_ip_rotator_target
-     * when it is no target. Mass gateway setup builds targetUrl from the hosts of Burp requests without parsing it, so
-     * creation needs the fallback.
+     * The REST API name this extension gives a gateway for targetUrl ({@link Target#gatewayName}). Every way of making a
+     * gateway parses its target first, so text that is no target is refused here, before AWS is asked to import an API
+     * under a name that says nothing about where it sends requests.
+     *
+     * @throws IllegalArgumentException with {@link Target#INVALID} when targetUrl is no target
      */
     static String gatewayName(String targetUrl) {
-        try {
-            return Target.parse(targetUrl).gatewayName();
-        } catch (IllegalArgumentException e) {
-            return "aws_ip_rotator_target";
-        }
+        return Target.parse(targetUrl).gatewayName();
     }
 
     private String getSwaggerTemplate(String targetUrl) {
