@@ -28,6 +28,30 @@ class MappingGatewayListTest {
         assertEquals(1, changes);
     }
 
+    @Test void addGatewayWithAUrlTheMappingAlreadyHoldsAddsNoRowAndSaysTheMappingHoldsIt() {
+        mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
+        list.select("api.example.com");
+        changes = 0;
+
+        var addition = list.add("api.example.com", new GatewayConfig(EAST, "us-east-1"), null);
+
+        assertFalse(addition.added());
+        assertEquals("The mapping api.example.com already holds the gateway " + EAST + ", so it was not added again.",
+                addition.message());
+        assertEquals(List.of(EAST), urls(list.rows()));
+        assertEquals(0, changes);
+    }
+
+    @Test void addGatewaySaysItAddedTheGatewayWhenTheMappingDidNotHoldIt() {
+        list.select("api.example.com");
+
+        var addition = list.add("API.example.com", new GatewayConfig(EAST, "us-east-1"), null);
+
+        assertTrue(addition.added());
+        assertEquals("Added gateway to api.example.com: " + EAST + " (region: us-east-1)", addition.message());
+        assertEquals(List.of(EAST), urls(list.rows()));
+    }
+
     @Test void aWeightEditKeepsTheGatewayOnItsRowAndRemoveGatewayThenRemovesTheSelectedRow() {
         mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
         mappings.addGateway("api.example.com", new GatewayConfig(WEST, "eu-west-1"));

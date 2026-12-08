@@ -672,10 +672,11 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     // On the event thread. The store refuses a URL the rotator cannot send to, or a gateway whose target, when known,
-    // has a path, saying why.
+    // has a path, saying why. A URL the mapping already holds adds nothing, and the operator is told so.
     private void addGatewayToDomain(String domain, GatewayConfig gateway, Target target) {
+        MappingGatewayList.Addition addition;
         try {
-            config.mappings.addGateway(domain, gateway, target);
+            addition = gatewayRows.add(domain, gateway, target);
         } catch (IllegalArgumentException ex) {
             JOptionPane.showMessageDialog(mainPanel,
                 ex.getMessage(),
@@ -683,7 +684,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 JOptionPane.ERROR_MESSAGE);
             return;
         }
-        logging.logToOutput("Added gateway to " + domain + ": " + gateway.getGatewayUrl() + " (region: " + gateway.getRegion() + ")");
+        if (!addition.added()) {
+            JOptionPane.showMessageDialog(mainPanel,
+                addition.message(),
+                "Gateway Already Mapped",
+                JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        logging.logToOutput(addition.message());
         mappingsChanged(config.mappings.find(domain));
     }
 
@@ -1843,8 +1851,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
      * Adds a listed gateway to the mapping of its target's host, through the store's check on its target. The caller
      * saves the mappings.
      *
-     * @throws IllegalArgumentException saying why the gateway was not added: its target is no HTTP(S) URL, or it was
-     *         made for a path of its host
+     * @throws IllegalArgumentException saying why the gateway was not added: its target is no HTTP(S) URL, it was made
+     *         for a path of its host, or the mapping already holds it
      */
     private void useGatewayForMapping(String targetUrl, String proxyUrl) {
         proxyUrl = GatewayConfig.mappingUrl(proxyUrl);
@@ -1859,7 +1867,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // The host's mapping, whatever case the target URL writes the host in
         boolean isNewDomain = config.mappings.find(domain) == null;
-        config.mappings.addGateway(domain, new GatewayConfig(proxyUrl, region), target);
+        var addition = gatewayRows.add(domain, new GatewayConfig(proxyUrl, region), target);
+        if (!addition.added()) throw new IllegalArgumentException(addition.message());
         DomainConfig dc = config.mappings.find(domain);
         mappingsTableModel.show(dc);
         if (isNewDomain) {

@@ -33,6 +33,25 @@ final class MappingGatewayList {
         follow();
     }
 
+    /** What Add Gateway did: whether the gateway went into the mapping, and the line saying so. */
+    record Addition(boolean added, String message) {}
+
+    /**
+     * Add Gateway, for host's mapping (made when there is none), through {@link MappingStore#addGateway(String,
+     * GatewayConfig, Target)}. When the mapping already holds the gateway's URL nothing changes, and the message says the
+     * mapping holds it, for the operator; otherwise the message is the line for the extension output.
+     *
+     * @throws IllegalArgumentException the store's refusal, saying why; nothing changes
+     */
+    Addition add(String host, GatewayConfig gateway, Target target) {
+        String name = MappingStore.name(host);
+        if (!mappings.addGateway(host, gateway, target)) {
+            return new Addition(false, "The mapping " + name + " already holds the gateway " + gateway.getGatewayUrl()
+                    + ", so it was not added again.");
+        }
+        return new Addition(true, "Added gateway to " + name + ": " + gateway.getGatewayUrl() + " (region: " + gateway.getRegion() + ")");
+    }
+
     /**
      * Remove Gateway: takes the gateway shown on row out of the selected mapping. Returns it, or null when the list has
      * no such row.
