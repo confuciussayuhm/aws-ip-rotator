@@ -306,43 +306,6 @@ public class AwsIpRotatorManager {
     }
 
     /**
-     * List all AWS IP Rotator gateways in the current region
-     */
-    public List<AwsIpRotatorGateway> listGateways() {
-        List<AwsIpRotatorGateway> gateways = new ArrayList<>();
-        try {
-            GetRestApisRequest request = GetRestApisRequest.builder().build();
-            GetRestApisResponse response = client.getRestApis(request);
-
-            for (RestApi api : response.items()) {
-                try {
-                    String apiId = api.id();
-                    String targetUrl = getIntegrationUri(apiId);
-                    if (targetUrl != null) {
-                        String stageName = getStageName(client, apiId);
-                        String proxyUrl = String.format("https://%s.execute-api.%s.amazonaws.com/%s/",
-                                apiId, region.id(), stageName);
-
-                        gateways.add(new AwsIpRotatorGateway(
-                                apiId,
-                                api.name(),
-                                api.createdDate(),
-                                targetUrl,
-                                proxyUrl,
-                                region.id()
-                        ));
-                    }
-                } catch (Exception e) {
-                    // Skip APIs that don't have the expected structure
-                }
-            }
-        } catch (Exception e) {
-            lastError = "Failed to list gateways: " + e.getMessage();
-        }
-        return gateways;
-    }
-
-    /**
      * List all AWS IP Rotator gateways across all common AWS regions (parallel execution)
      */
     /** Common AWS regions checked when listing gateways. */
@@ -505,13 +468,6 @@ public class AwsIpRotatorManager {
         if (initialized == null) throw new IllegalStateException("AWS client not initialized");
         var credentials = initialized.serviceClientConfiguration().credentialsProvider();
         return new GatewayUpdate(region -> ApiGatewayClient.builder().region(region).credentialsProvider(credentials).build());
-    }
-
-    /**
-     * Get the integration URI for an API (using instance client)
-     */
-    private String getIntegrationUri(String apiId) {
-        return getIntegrationUriForClient(client, apiId);
     }
 
     /**
