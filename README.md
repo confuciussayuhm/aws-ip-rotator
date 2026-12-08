@@ -114,7 +114,7 @@ The dialog opens with the stage name and regions last used in it in this project
 
 A gateway is made for a whole host, so the path of the target URL is dropped: `https://api.example.com/v2` gets a gateway for `https://api.example.com`, and the result dialog says so. A domain mapping sends every request for its host through one of its gateways and keeps the request's own path, so a gateway made for `/v2` would send a request for `/users` to `/v2/users`, and another gateway of the same mapping would not. **Update Gateway** drops the path the same way. Mass setup takes only the host of each request.
 
-Other operations: **Refresh List** (scans all 16 regions in ~500ms), **Use Selected** (auto-adds gateway to domain mappings), **Update Gateway**, **Delete Gateway** (multi-select supported; each gateway AWS deletes is also removed from every domain mapping that uses it, and the saved mappings change with it).
+Other operations: **Refresh List** (scans all 16 regions in ~500ms), **Use Selected** (auto-adds gateway to domain mappings), **Update Gateway**, **Delete Gateway** (multi-select supported; each gateway AWS deletes is also removed from every domain mapping that uses it, and the saved mappings change with it). A gateway AWS no longer has, because it was deleted in the AWS console, from another Burp or by `delete_aws_gateways` since the last refresh, is treated the same way: it leaves the table and every domain mapping, and the summary lists it as already gone rather than as a failed deletion. Any other AWS error leaves the gateway in the table and in its mappings, and the summary lists it under failed deletions.
 
 **From the context menu (mass setup):**
 

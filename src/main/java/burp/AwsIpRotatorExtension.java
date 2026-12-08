@@ -895,8 +895,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                     final int totalToDelete = gatewaysToDelete.size();
 
-                    // Each gateway AWS deletes leaves the table at once and is taken out of the domain mappings;
-                    // failures keep the real AWS error message.
+                    // Each gateway AWS no longer has, deleted now or reported not found, leaves the table at once and
+                    // is taken out of the domain mappings; failures keep the real AWS error message.
                     var deletion = new GatewayTableDeletion(
                             api -> {
                                 var manager = awsManager;
@@ -904,39 +904,31 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 manager.deleteGatewayInRegionOrThrow(api.id(), api.region());
                             },
                             this::removeFromMappings,
-                            r -> {
-                                logging.logToOutput("Deleted gateway: " + r.id() + " in region " + r.region());
-                                SwingUtilities.invokeLater(() -> removeGatewayRow(r));
-                            });
-                    SwingWorker<List<String>, Void> worker = new SwingWorker<>() {
+                            r -> SwingUtilities.invokeLater(() -> removeGatewayRow(r)));
+                    SwingWorker<GatewayTableDeletion.Result, Void> worker = new SwingWorker<>() {
                         @Override
-                        protected List<String> doInBackground() {
+                        protected GatewayTableDeletion.Result doInBackground() {
                             return deletion.delete(gatewaysToDelete);
                         }
 
                         @Override
                         protected void done() {
                             try {
-                                List<String> failures = get();
-                                for (String failure : failures) logging.logToError("Failed to delete gateway " + failure);
-                                int failureCount = failures.size();
-                                int successCount = totalToDelete - failureCount;
+                                var result = get();
+                                for (String g : result.deleted()) logging.logToOutput("Deleted gateway " + g);
+                                for (String g : result.alreadyGone()) logging.logToOutput("Gateway " + g + " was already gone from AWS");
+                                for (String failure : result.failures()) logging.logToError("Failed to delete gateway " + failure);
+                                boolean failed = !result.failures().isEmpty();
 
-                                // Show summary
-                                if (totalToDelete > 1 || failureCount > 0) {
-                                    String title = (failureCount == 0) ? "Success" : "Partial Success";
-                                    int messageType = (failureCount == 0) ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
-                                    StringBuilder summary = new StringBuilder(String.format("Deletion complete:\n\nSuccess: %d | Failed: %d", successCount, failureCount));
-                                    if (failureCount > 0) {
-                                        summary.append("\n\nFailed deletions:\n");
-                                        for (String failure : failures) {
-                                            summary.append("✗ ").append(failure).append("\n");
-                                        }
-                                    }
-                                    JOptionPane.showMessageDialog(mainPanel, summary.toString(), title, messageType);
+                                // Show the summary unless the one selected gateway was deleted
+                                if (totalToDelete > 1 || result.deleted().isEmpty()) {
+                                    JOptionPane.showMessageDialog(mainPanel, result.summary(),
+                                            failed ? "Partial Success" : "Success",
+                                            failed ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE);
                                 }
 
-                                logging.logToOutput("Gateway deletion complete: " + successCount + " succeeded, " + failureCount + " failed");
+                                logging.logToOutput("Gateway deletion complete: " + result.deleted().size() + " deleted, "
+                                        + result.alreadyGone().size() + " already gone, " + result.failures().size() + " failed");
 
                             } catch (Exception ex) {
                                 logging.logToError("Failed to process gateway deletion results: " + ex.getMessage());

@@ -2,6 +2,8 @@ package burp;
 
 import burp.api.montoya.persistence.PersistedObject;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.services.apigateway.model.BadRequestException;
+import software.amazon.awssdk.services.apigateway.model.NotFoundException;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -14,13 +16,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Delete Gateway in the AWS Gateways table, for one selected row or several, against a stubbed AWS account: the Domain
- * Mappings table and the project file both lose each gateway AWS deleted.
+ * Mappings table and the project file both lose each gateway AWS deleted, or reported not found because it was deleted
+ * elsewhere.
  */
 class GatewayTableDeletionTest {
     private static final String US = "us-east-1", EU = "eu-west-1";
 
     private final MappingStore domains = new MappingStore();
     private final MappingTableModel table = new MappingTableModel(domains, (mapping, enabled) -> {});
+    /** The gateway list of the Domain Mappings tab, which follows the store. */
+    private final MappingGatewayList gatewayList = new MappingGatewayList(domains);
     private final PersistedObject project = ProjectData.object();
     private final List<String> log = Collections.synchronizedList(new ArrayList<>());
     private final MappingUpdates updates = new MappingUpdates(domains, () -> true, table::show,
@@ -47,7 +52,7 @@ class GatewayTableDeletionTest {
         map("alpha.example", mapped("east1", US), mapped("west1", EU));
         map("zulu.example", mapped("east1", US));
 
-        var failures = deletion.delete(List.of(row("east1", US)));
+        var failures = deletion.delete(List.of(row("east1", US))).failures();
 
         assertEquals(List.of(), failures);
         assertEquals(List.of("east1"), deletedInAws);
@@ -64,7 +69,7 @@ class GatewayTableDeletionTest {
         map("zulu.example", mapped("west1", EU), mapped("east2", US));
         refusals.put("west1", new Exception("BadRequestException: Active stages pointing to this deployment"));
 
-        var failures = deletion.delete(List.of(row("east1", US), row("west1", EU), row("east2", US)));
+        var failures = deletion.delete(List.of(row("east1", US), row("west1", EU), row("east2", US))).failures();
 
         assertEquals(List.of("aws_ip_rotator_target_example (west1) - eu-west-1: "
                 + "BadRequestException: Active stages pointing to this deployment"), failures);
@@ -77,11 +82,70 @@ class GatewayTableDeletionTest {
                 savedUrls());
     }
 
+    @Test void aGatewayAwsNoLongerHasLeavesTheTableAndEveryMappingThatHeldIt() {
+        map("alpha.example", mapped("east1", US), mapped("west1", EU));
+        map("zulu.example", mapped("east1", US));
+        gatewayList.select("alpha.example");
+        refusals.put("east1", notFound("east1"));
+
+        var failures = deletion.delete(List.of(row("east1", US))).failures();
+
+        assertEquals(List.of(), failures);
+        assertEquals(List.of("east1"), rowsRemoved);
+        assertEquals(List.of(stageUrl("west1", EU)), mappedUrls("alpha.example"));
+        assertEquals(List.of(), mappedUrls("zulu.example"));
+        assertEquals(List.of(stageUrl("west1", EU)), gatewayList.rows().stream().map(GatewayConfig::getGatewayUrl).toList());
+        assertEquals(Map.of("alpha.example", 1, "zulu.example", 0), tableCounts());
+        assertEquals(Map.of("alpha.example", List.of(stageUrl("west1", EU)), "zulu.example", List.of()), savedUrls());
+    }
+
+    @Test void theSummaryReportsAGatewayAwsNoLongerHadAsAlreadyGoneAndNotAsAFailedDeletion() {
+        map("alpha.example", mapped("east1", US), mapped("west1", EU), mapped("east2", US));
+        refusals.put("west1", new Exception("BadRequestException: Active stages pointing to this deployment"));
+        refusals.put("east2", notFound("east2"));
+
+        var result = deletion.delete(List.of(row("east1", US), row("west1", EU), row("east2", US)));
+
+        assertEquals(List.of("aws_ip_rotator_target_example (east1) - us-east-1"), result.deleted());
+        assertEquals(List.of("aws_ip_rotator_target_example (east2) - us-east-1"), result.alreadyGone());
+        assertEquals(List.of("aws_ip_rotator_target_example (west1) - eu-west-1: "
+                + "BadRequestException: Active stages pointing to this deployment"), result.failures());
+        assertEquals("""
+                Deletion complete:
+
+                Deleted: 1 | Already gone: 1 | Failed: 1
+
+                Already gone from AWS, so removed from the table and the domain mappings:
+                • aws_ip_rotator_target_example (east2) - us-east-1
+
+                Failed deletions:
+                ✗ aws_ip_rotator_target_example (west1) - eu-west-1: BadRequestException: Active stages pointing to this deployment
+                """, result.summary());
+    }
+
+    @Test void anyOtherAwsErrorLeavesTheGatewayInTheTableAndEveryMappingAndIsAFailedDeletion() {
+        map("alpha.example", mapped("east1", US), mapped("west1", EU));
+        gatewayList.select("alpha.example");
+        refusals.put("east1", BadRequestException.builder().statusCode(400)
+                .message("Active stages pointing to this deployment must be moved or deleted").build());
+
+        var result = deletion.delete(List.of(row("east1", US)));
+
+        assertEquals(List.of("aws_ip_rotator_target_example (east1) - us-east-1: "
+                + "Active stages pointing to this deployment must be moved or deleted"), result.failures());
+        assertEquals(List.of(), result.alreadyGone());
+        assertEquals(List.of(), rowsRemoved);
+        assertEquals(List.of(stageUrl("east1", US), stageUrl("west1", EU)), mappedUrls("alpha.example"));
+        assertEquals(List.of(stageUrl("east1", US), stageUrl("west1", EU)),
+                gatewayList.rows().stream().map(GatewayConfig::getGatewayUrl).toList());
+        assertEquals(Map.of("alpha.example", List.of(stageUrl("east1", US), stageUrl("west1", EU))), savedUrls());
+    }
+
     @Test void aGatewayDeletedInAwsWhoseMappingsCouldNotBeUpdatedIsReportedAndTheOthersStillProceed() {
         map("alpha.example", mapped("east1", US), mapped("west1", EU));
         unmapFailsFor = "east1";
 
-        var failures = deletion.delete(List.of(row("east1", US), row("west1", EU)));
+        var failures = deletion.delete(List.of(row("east1", US), row("west1", EU))).failures();
 
         assertEquals(List.of("aws_ip_rotator_target_example (east1) - us-east-1: deleted in AWS, but the domain mappings "
                 + "could not be updated (Burp UI operation interrupted.); remove it from them by hand"), failures);
@@ -89,6 +153,12 @@ class GatewayTableDeletionTest {
         assertEquals(List.of(stageUrl("east1", US)), mappedUrls("alpha.example"));
         assertEquals(Map.of("alpha.example", 1), tableCounts());
         assertEquals(Map.of("alpha.example", List.of(stageUrl("east1", US))), savedUrls());
+    }
+
+    /** AWS's answer to deleting a REST API it does not have: deleted in the console, by another Burp or by MCP. */
+    private static NotFoundException notFound(String apiId) {
+        return NotFoundException.builder().statusCode(404)
+                .message("Invalid API identifier specified 123456789012:" + apiId).build();
     }
 
     private static String stageUrl(String apiId, String region) {
