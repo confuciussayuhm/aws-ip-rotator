@@ -113,6 +113,46 @@ class ExistingGatewayMappingTest {
         assertEquals(0, create(US).getAsJsonObject("mapping").get("added").getAsInt());
     }
 
+    @Test void mappingThatHoldsOneOfTheRegionsGatewaysGainsNothingThere() {
+        existing(US, "agw", "v1");
+        existing(US, "bgw", "v1");
+        held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", US);
+
+        var out = create(US);
+
+        assertEquals("[\"agw\",\"bgw\"]", result(out, 0).get("apiIds").toString());
+        var mapping = out.getAsJsonObject("mapping");
+        assertEquals(0, mapping.get("added").getAsInt());
+        assertEquals(1, mapping.get("gatewayCount").getAsInt());
+        assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @Test void mappingThatHoldsAnotherGatewayFromTheRegionGainsNothingThere() {
+        existing(US, "agw", "v1");
+        existing(EU, "west1", "v1");
+        held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", US);
+
+        var out = create(US, EU);
+
+        assertEquals("EXISTS", result(out, 0).get("status").getAsString());
+        var mapping = out.getAsJsonObject("mapping");
+        assertEquals(1, mapping.get("added").getAsInt());
+        assertEquals(2, mapping.get("gatewayCount").getAsInt());
+        assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1",
+                "https://west1.execute-api.eu-west-1.amazonaws.com/v1"), mappedUrls());
+    }
+
+    @Test void createdGatewayJoinsAMappingThatHoldsAnotherGatewayFromItsRegion() {
+        held("https://bgw.execute-api.us-east-1.amazonaws.com/v1", US);
+
+        var out = create(US);
+
+        assertEquals("CREATED", result(out, 0).get("status").getAsString());
+        assertEquals(1, out.getAsJsonObject("mapping").get("added").getAsInt());
+        assertEquals(List.of("https://bgw.execute-api.us-east-1.amazonaws.com/v1",
+                "https://newuseast1.execute-api.us-east-1.amazonaws.com/v1"), mappedUrls());
+    }
+
     @Test void masterSwitchOffStaysOffAndTheNewMappingIsNotEffective() {
         existing(US, "east1", "prod");
         master = false;
@@ -166,6 +206,11 @@ class ExistingGatewayMappingTest {
         apis.put(region, list);
         backends.put(id, TARGET + "/{proxy}");
         stages.put(id, List.of(stageNames));
+    }
+
+    // A gateway already in the target's mapping, as "Use gateway for mapping" puts it there.
+    private void held(String url, String region) {
+        domains.computeIfAbsent(DOMAIN, DomainConfig::new).addGateway(new GatewayConfig(url, region));
     }
 
     private List<String> mappedUrls() {

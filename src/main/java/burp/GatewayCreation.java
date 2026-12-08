@@ -48,8 +48,14 @@ final class GatewayCreation {
         }
     }
 
-    /** A gateway for the target's mapping: created by this job, or already there and reached through its deployed stage. */
-    record DeployedGateway(String region, String apiId, String proxyUrl) {}
+    /**
+     * A gateway for the target's mapping: created by this job, or existing (already there) and reached through its
+     * deployed stage.
+     */
+    record DeployedGateway(String region, String apiId, String proxyUrl, boolean existing) {
+        /** A gateway this job created. */
+        DeployedGateway(String region, String apiId, String proxyUrl) { this(region, apiId, proxyUrl, false); }
+    }
     interface Pages { String read(String region, String position, String target); }
     /** The proxy URL of a REST API's deployed stage, in the form a created gateway reports; null when it has none. */
     interface Stages { String proxyUrl(String region, String apiId); }
@@ -179,7 +185,7 @@ final class GatewayCreation {
             if (!active.getAsBoolean()) return null;
             try {
                 String proxyUrl = stages.proxyUrl(region, apiId);
-                if (proxyUrl != null) return new DeployedGateway(region, apiId, proxyUrl);
+                if (proxyUrl != null) return new DeployedGateway(region, apiId, proxyUrl, true);
             } catch (RuntimeException e) {
                 // Stages that cannot be read count as none: that gateway stays out of the mapping.
             }
