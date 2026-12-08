@@ -106,6 +106,8 @@ Other operations: **Refresh List** (scans all 16 regions in ~500ms), **Use Selec
 3. Review extracted domains, choose regions and stage name
 4. Click **Setup** — a progress dialog tracks each operation with a **Cancel** button
 
+Each host becomes a target URL from the request's scheme, host and port (the port only when it is not the scheme's default), read by the same parser as the Create Gateway form, so its gateways are made and named as that form would make and name them. A host using HTTPS in any selected request gets an HTTPS target. An IPv6 address is written in brackets, as in `https://[2001:db8::1]:8443`. A host the parser refuses, such as one with a space in it, gets no gateway: it is left out of the setup dialog and named with the reason in the summary at the end.
+
 ### 3. Configure Domain Mappings
 
 In the **Domain Mappings** tab:
