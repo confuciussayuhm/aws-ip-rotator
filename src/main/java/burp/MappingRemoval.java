@@ -34,9 +34,9 @@ final class MappingRemoval {
     /** Removes every gateway of the REST API from every mapping. One result per mapping that changed. */
     static List<Result> remove(MappingStore mappings, GatewayCleanup.Resource api, boolean masterEnabled) {
         List<Result> changed = new ArrayList<>();
-        for (DomainConfig dc : mappings.all()) {
-            int removed = mappings.removeGatewaysOf(dc.getDomain(), api);
-            if (removed > 0) changed.add(new Result(dc.getDomain(), removed, dc.getGatewayCount(), dc.isEffective(masterEnabled)));
+        for (var removal : mappings.removeGatewaysOf(api, name -> true)) {
+            DomainConfig dc = removal.mapping();
+            changed.add(new Result(dc.getDomain(), removal.removed(), dc.getGatewayCount(), dc.isEffective(masterEnabled)));
         }
         return changed;
     }
@@ -77,8 +77,8 @@ final class MappingRemoval {
         String host = MappingStore.name(target.host());
         if (previousTarget != null && MappingStore.name(previousTarget.host()).equals(host)) return List.of();
         List<String> log = new ArrayList<>();
-        for (DomainConfig dc : mappings.all()) {
-            if (MappingStore.name(dc.getDomain()).equals(host) || mappings.removeGatewaysOf(dc.getDomain(), api) == 0) continue;
+        for (var removal : mappings.removeGatewaysOf(api, name -> !name.equals(host))) {
+            DomainConfig dc = removal.mapping();
             log.add("Removed REST API " + api.id() + " in " + api.region() + " from mapping " + dc.getDomain()
                     + ": Update Gateway pointed it at " + target.url() + ", so it would send " + dc.getDomain()
                     + "'s requests to another host.");

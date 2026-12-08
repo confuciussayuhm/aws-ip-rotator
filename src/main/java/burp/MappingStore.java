@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -143,15 +144,23 @@ final class MappingStore {
         return removed;
     }
 
+    /** A mapping {@link #removeGatewaysOf} took gateways out of, and how many it took. */
+    record Removal(DomainConfig mapping, int removed) {}
+
     /**
-     * Takes every gateway of the REST API ({@link GatewayConfig#belongsTo}) out of the host's mapping. Returns how many
-     * it took out: none when there is no such mapping.
+     * Takes every gateway of the REST API ({@link GatewayConfig#belongsTo}) out of each mapping whose name from accepts.
+     * Returns the mappings that lost any, in name order, with how many each lost.
      */
-    int removeGatewaysOf(String host, GatewayCleanup.Resource api) {
-        DomainConfig mapping = find(host);
-        int removed = mapping == null ? 0 : mapping.removeGatewaysOf(api);
-        if (removed > 0) changed();
-        return removed;
+    List<Removal> removeGatewaysOf(GatewayCleanup.Resource api, Predicate<String> from) {
+        List<Removal> removals = new ArrayList<>();
+        for (Map.Entry<String, DomainConfig> entry : mappings.entrySet()) {
+            if (!from.test(entry.getKey())) continue;
+            int removed = entry.getValue().removeGatewaysOf(api);
+            if (removed == 0) continue;
+            removals.add(new Removal(entry.getValue(), removed));
+            changed();
+        }
+        return removals;
     }
 
     /** Removes the host's mapping and returns it, or null when there was none. */

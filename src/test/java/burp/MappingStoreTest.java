@@ -23,6 +23,25 @@ class MappingStoreTest {
         assertEquals(2, mapping.getGatewayCount());
     }
 
+    @Test void aRestApisGatewaysLeaveOnlyTheMappingsWhoseNamesAreChosenWhichComeBackInNameOrder() {
+        mappings.addGateway("zulu.example", new GatewayConfig(EAST, "us-east-1"));
+        mappings.addGateway("Alpha.example", new GatewayConfig(EAST, "us-east-1"));
+        mappings.addGateway("alpha.example", new GatewayConfig(WEST, "eu-west-1"));
+        mappings.addGateway("keep.example", new GatewayConfig(EAST, "us-east-1"));
+        mappings.addGateway("other.example", new GatewayConfig(WEST, "eu-west-1"));
+        List<String> changes = new ArrayList<>();
+        mappings.onChange(() -> changes.add("changed"));
+
+        var removals = mappings.removeGatewaysOf(new GatewayCleanup.Resource("us-east-1", "abc123defg"),
+                name -> !name.equals("keep.example"));
+
+        assertEquals(List.of("alpha.example 1", "zulu.example 1"),
+                removals.stream().map(r -> r.mapping().getDomain() + " " + r.removed()).toList());
+        assertEquals(List.of(WEST), mappings.find("alpha.example").getGateways().stream().map(GatewayConfig::getGatewayUrl).toList());
+        assertEquals(1, mappings.find("keep.example").getGatewayCount());
+        assertEquals(List.of("changed", "changed"), changes);
+    }
+
     @Test void aGatewayMadeForAPathOfItsHostIsRefusedWithAMessageNamingThePath() {
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.addGateway("target.example",
                 new GatewayConfig(EAST, "us-east-1"), Target.parseBackend("https://target.example/base/")));
