@@ -30,6 +30,14 @@ final class GatewayTableDeletion {
      * that failed, each with its cause.
      */
     record Result(List<String> deleted, List<String> alreadyGone, List<String> failures) {
+        /**
+         * Whether the deletion ends with its summary dialog: always for several gateways, and for one unless AWS deleted
+         * it, which the table and the mappings show already.
+         */
+        boolean showsSummary() {
+            return deleted.size() + alreadyGone.size() + failures.size() > 1 || deleted.isEmpty();
+        }
+
         /** The text of the deletion summary dialog. */
         String summary() {
             var text = new StringBuilder("Deletion complete:\n\nDeleted: " + deleted.size() + " | Already gone: "

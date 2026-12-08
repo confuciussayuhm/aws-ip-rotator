@@ -891,8 +891,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     // Disable controls while the parallel deletion runs
                     setGatewayButtonsEnabled(false);
 
-                    final int totalToDelete = gatewaysToDelete.size();
-
                     // Each gateway AWS no longer has, deleted now or reported not found, leaves the table at once and
                     // is taken out of the domain mappings; failures keep the real AWS error message. Every gateway is
                     // deleted through the connection the deletion started with, even if Test Connection replaces it.
@@ -919,8 +917,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 for (String failure : result.failures()) logging.logToError("Failed to delete gateway " + failure);
                                 boolean failed = !result.failures().isEmpty();
 
-                                // Show the summary unless the one selected gateway was deleted
-                                if (totalToDelete > 1 || result.deleted().isEmpty()) {
+                                if (result.showsSummary()) {
                                     JOptionPane.showMessageDialog(mainPanel, result.summary(),
                                             failed ? "Partial Success" : "Success",
                                             failed ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE);

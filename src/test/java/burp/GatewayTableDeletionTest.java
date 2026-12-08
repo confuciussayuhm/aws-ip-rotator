@@ -123,6 +123,19 @@ class GatewayTableDeletionTest {
                 """, result.summary());
     }
 
+    @Test void onlyTheOneSelectedGatewayDeletedInAwsEndsWithoutTheSummary() {
+        map("alpha.example", mapped("east1", US), mapped("west1", EU), mapped("east2", US));
+        refusals.put("west1", new Exception("Too many requests"));
+        refusals.put("east2", notFound("east2"));
+
+        assertFalse(deletion.delete(List.of(row("east1", US))).showsSummary());
+        assertTrue(deletion.delete(List.of(row("west1", EU))).showsSummary());
+        assertTrue(deletion.delete(List.of(row("east2", US))).showsSummary());
+        refusals.clear();
+        map("zulu.example", mapped("east3", US), mapped("east4", US));
+        assertTrue(deletion.delete(List.of(row("east3", US), row("east4", US))).showsSummary());
+    }
+
     @Test void anyOtherAwsErrorLeavesTheGatewayInTheTableAndEveryMappingAndIsAFailedDeletion() {
         map("alpha.example", mapped("east1", US), mapped("west1", EU));
         gatewayList.select("alpha.example");
