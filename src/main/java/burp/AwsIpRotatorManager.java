@@ -37,11 +37,11 @@ public class AwsIpRotatorManager {
         ApiGatewayClient initialized = client;
         if (initialized == null) throw new IllegalStateException("AWS client not initialized");
         var config = initialized.serviceClientConfiguration();
-        return new GatewayInventory(config.region(), config.credentialsProvider(), targetReads);
+        return new GatewayInventory(config.region(), new RegionalClients(config.credentialsProvider()), targetReads);
     }
 
     RegionalGatewayCleanup cleanupBackend() {
-        return new RegionalGatewayCleanup(region, client.serviceClientConfiguration().credentialsProvider());
+        return new RegionalGatewayCleanup(region, new RegionalClients(client.serviceClientConfiguration().credentialsProvider()));
     }
 
     /**
@@ -466,8 +466,7 @@ public class AwsIpRotatorManager {
     GatewayUpdate gatewayUpdate() {
         ApiGatewayClient initialized = client;
         if (initialized == null) throw new IllegalStateException("AWS client not initialized");
-        var credentials = initialized.serviceClientConfiguration().credentialsProvider();
-        return new GatewayUpdate(region -> ApiGatewayClient.builder().region(region).credentialsProvider(credentials).build());
+        return new GatewayUpdate(new RegionalClients(initialized.serviceClientConfiguration().credentialsProvider())::rest);
     }
 
     /**

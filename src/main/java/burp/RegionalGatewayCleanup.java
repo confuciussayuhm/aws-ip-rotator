@@ -1,7 +1,5 @@
 package burp;
 
-import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
-import software.amazon.awssdk.identity.spi.IdentityProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.NotFoundException;
@@ -14,11 +12,11 @@ final class RegionalGatewayCleanup implements GatewayCleanup.Backend {
     // AWS allows about one REST API deletion every 30 seconds per account and region; wait out the throttle.
     private static final long[] THROTTLE_WAITS_MS = {5_000, 10_000, 20_000, 30_000, 30_000, 30_000, 30_000, 30_000};
     private final Region home;
-    private final IdentityProvider<? extends AwsCredentialsIdentity> credentials;
+    private final RegionalClients clients;
 
-    RegionalGatewayCleanup(Region home, IdentityProvider<? extends AwsCredentialsIdentity> credentials) {
+    RegionalGatewayCleanup(Region home, RegionalClients clients) {
         this.home = home;
-        this.credentials = credentials;
+        this.clients = clients;
     }
 
     private Optional<Region> region(String id) {
@@ -31,9 +29,7 @@ final class RegionalGatewayCleanup implements GatewayCleanup.Backend {
     public boolean supports(String region) { return region(region).isPresent(); }
 
     private ApiGatewayClient client(String region) {
-        Region target = region(region).orElseThrow(() -> new IllegalArgumentException("Unsupported region"));
-        return ApiGatewayClient.builder().region(target).credentialsProvider(credentials)
-                .endpointOverride(java.net.URI.create("https://" + ApiGatewayClient.serviceMetadata().endpointFor(target))).build();
+        return clients.rest(region(region).orElseThrow(() -> new IllegalArgumentException("Unsupported region")));
     }
 
     public GatewayCleanup.Shape inspect(String region, String id) {
