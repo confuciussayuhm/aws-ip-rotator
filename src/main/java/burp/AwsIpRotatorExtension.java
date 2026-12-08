@@ -1219,7 +1219,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         dialog.setVisible(true);
 
         if (dialog.isConfirmed()) {
-            String targetUrl = dialog.getTargetUrl().trim();
+            String enteredUrl = dialog.getTargetUrl().trim();
             String stageName = dialog.getStageName();
             List<String> selectedRegions = dialog.getSelectedRegions();
 
@@ -1231,7 +1231,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 return;
             }
 
-            if (!acceptTargetUrl(targetUrl)) return;
+            Target target = acceptTargetUrl(enteredUrl);
+            if (target == null) return;
+            // Each gateway is made for the whole host
+            String targetUrl = target.withoutPath().url();
+            String dropped = droppedPath(target);
+            if (dropped != null) logging.logToOutput("Create Gateway: " + dropped);
 
             logging.logToOutput("Creating gateways in " + selectedRegions.size() + " region(s) (parallel execution)...");
 
@@ -1323,7 +1328,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                         JOptionPane.showMessageDialog(mainPanel,
                             String.format("Gateway creation complete:\n\n%s\nSuccess: %d | Failed: %d",
-                                resultMessage.toString(), successCount, failureCount),
+                                resultMessage.toString(), successCount, failureCount) + (dropped == null ? "" : "\n\n" + dropped),
                             title,
                             messageType);
 
@@ -2104,12 +2109,19 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                         // Get or create the host's mapping
                         DomainConfig dc = config.mappings.ensure(host.domain);
+                        // The gateways' target, for the store's check; a host the parser rejects passes none
+                        Target target;
+                        try {
+                            target = Target.parseBackend(host.targetUrl);
+                        } catch (IllegalArgumentException e) {
+                            target = null;
+                        }
 
                         // Add each gateway to domain config
                         for (AwsIpRotatorManager.AwsIpRotatorGateway gw : gateways) {
                             String proxyUrl = GatewayConfig.mappingUrl(gw.proxyUrl);
                             String region = extractRegionFromUrl(proxyUrl);
-                            config.mappings.addGateway(host.domain, new GatewayConfig(proxyUrl, region));
+                            config.mappings.addGateway(host.domain, new GatewayConfig(proxyUrl, region), target);
 
                             // Add to AWS Gateways table
                             gatewaysTableModel.addRow(new Object[]{
@@ -2179,15 +2191,23 @@ public class AwsIpRotatorExtension implements BurpExtension {
         worker.execute();
     }
 
-    /** Whether targetUrl is a target; when it is not, the "Invalid Target URL" dialog says why. */
-    private boolean acceptTargetUrl(String targetUrl) {
+    /** The target targetUrl names, or null when it names none; then the "Invalid Target URL" dialog says why. */
+    private Target acceptTargetUrl(String targetUrl) {
         try {
-            Target.parse(targetUrl);
-            return true;
+            return Target.parse(targetUrl);
         } catch (IllegalArgumentException e) {
             JOptionPane.showMessageDialog(mainPanel, e.getMessage(), "Invalid Target URL", JOptionPane.ERROR_MESSAGE);
-            return false;
+            return null;
         }
+    }
+
+    /**
+     * What the UI says when a gateway is made for target without the path it named: a mapping sends every path of its
+     * host through each of its gateways, so a gateway serves a whole host. Null when target names no path.
+     */
+    private static String droppedPath(Target target) {
+        return target.hasPath() ? "The path " + target.rawPath() + " was dropped: a gateway serves a whole host, so it points to "
+                + target.withoutPath().url() + "." : null;
     }
 
     /**
@@ -2204,9 +2224,12 @@ public class AwsIpRotatorExtension implements BurpExtension {
             JOptionPane.PLAIN_MESSAGE);
 
         if (newTargetUrl != null && !newTargetUrl.trim().isEmpty()) {
-            final String targetUrl = newTargetUrl.trim();
-
-            if (!acceptTargetUrl(targetUrl)) return;
+            Target target = acceptTargetUrl(newTargetUrl.trim());
+            if (target == null) return;
+            // A gateway is pointed at the whole host, as one is created for it
+            final String targetUrl = target.withoutPath().url();
+            final String dropped = droppedPath(target);
+            if (dropped != null) logging.logToOutput("Update Gateway " + apiId + ": " + dropped);
 
             logging.logToOutput("Updating gateway " + apiId + " (background operation)...");
 
@@ -2226,7 +2249,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         if (success) {
                             logging.logToOutput("Updated gateway " + apiId + " to point to " + targetUrl);
                             JOptionPane.showMessageDialog(mainPanel,
-                                "Gateway updated successfully!",
+                                "Gateway updated to point to " + targetUrl + "." + (dropped == null ? "" : "\n\n" + dropped),
                                 "Success",
                                 JOptionPane.INFORMATION_MESSAGE);
                             refreshGatewayList();
