@@ -100,7 +100,7 @@ public final class GatewayInventory {
     }
 
     /**
-     * The check before creation: {@link #list} of REST APIs filtered to targetUrl, each match with the createdDate
+     * The check before creation: {@link #list} of REST APIs filtered to target, each match with the createdDate
      * its listing gave, so choosing among them needs no further read.
      */
     String creationPage(String region, String position, Target target) {
