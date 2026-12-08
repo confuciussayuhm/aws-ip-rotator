@@ -156,7 +156,7 @@ class GatewayCreationTest {
         pagesByRegion.put(US, List.of(page(US, "COMPLETE", null, "abc123=MATCH")));
         stageUrls.put(US + "/abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/");
         var out = create(true, US, EU);
-        assertEquals(List.of(new GatewayCreation.DeployedGateway(US, "abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/", true),
+        assertEquals(List.of(new GatewayCreation.DeployedGateway(US, "abc123", "https://abc123.execute-api.us-east-1.amazonaws.com/prod/"),
                 new GatewayCreation.DeployedGateway(EU, "ideuwest1", "https://x.execute-api.eu-west-1.amazonaws.com/v1/")), mapped.get());
         assertEquals(2, out.getAsJsonObject("mapping").get("added").getAsInt());
         assertFalse(result(out, 0).has("proxyUrl"), "An EXISTS result keeps its shape");

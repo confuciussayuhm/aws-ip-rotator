@@ -58,10 +58,7 @@ final class GatewayCreation {
      * A gateway for the target's mapping: created by this job, or existing (already there) and reached through its
      * deployed stage.
      */
-    record DeployedGateway(String region, String apiId, String proxyUrl, boolean existing) {
-        /** A gateway this job created. */
-        DeployedGateway(String region, String apiId, String proxyUrl) { this(region, apiId, proxyUrl, false); }
-    }
+    record DeployedGateway(String region, String apiId, String proxyUrl) {}
     /**
      * A page of the region's REST APIs named and built for the target, as {@link GatewayInventory#creationPage} gives
      * it: each match carries the createdDate its listing gave.
@@ -215,7 +212,7 @@ final class GatewayCreation {
                         + api.apiId() + " could not be read (" + errorCode(e) + ": " + e.getMessage() + ")");
                 return null;
             }
-            if (proxyUrl != null) return new DeployedGateway(region, api.apiId(), proxyUrl, true);
+            if (proxyUrl != null) return new DeployedGateway(region, api.apiId(), proxyUrl);
         }
         return null;
     }
