@@ -123,12 +123,13 @@ final class MappingStore {
     }
 
     /**
-     * Whether c is a character Unicode 3.2 had not assigned, which is all IDNA 2003 knows: IDNA refuses it on its own,
-     * and takes it when told to allow unassigned characters.
+     * Whether c is a character Unicode 3.2 had not assigned, which is all IDNA 2003 knows, but Unicode has assigned
+     * since: IDNA refuses it on its own, and takes it when told to allow unassigned characters. A code point still
+     * unassigned is not one: browsers refuse a host holding it too, so there is no xn-- form to ask for.
      */
     private static boolean unknownToIdna2003(int c) {
         String character = Character.toString(c);
-        return c >= 0x80 && !converts(character, 0) && converts(character, IDN.ALLOW_UNASSIGNED);
+        return c >= 0x80 && Character.isDefined(c) && !converts(character, 0) && converts(character, IDN.ALLOW_UNASSIGNED);
     }
 
     private static boolean converts(String text, int flags) {

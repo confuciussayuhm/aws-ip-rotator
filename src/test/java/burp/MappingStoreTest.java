@@ -227,6 +227,16 @@ class MappingStoreTest {
         assertEquals(List.of(), names());
     }
 
+    @Test void addDomainRefusesAHostWithACodePointStillUnassignedGivingIdnasReasonAndNoXnFormHint() {
+        String host = "͸.example"; // unassigned in every Unicode version, so browsers refuse the host too
+
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals("The host ͸.example cannot be converted to its xn-- form, the form requests carry it in: "
+                + "An unassigned code point was found in the input ͸.", e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
     @Test void addDomainGivenTheXnFormBrowsersSendForAHostWithSharpSMakesThatMappingWhichItsRequestsFind() {
         var addition = mappings.add("XN--FA-HIA.de");
 
