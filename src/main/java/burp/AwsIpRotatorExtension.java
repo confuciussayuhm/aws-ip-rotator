@@ -213,7 +213,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms");
             SwingUtilities.invokeLater(() -> {
                 if (!unloaded && awsManager == manager) {
-                    gatewaysTableModel.addRow(new Object[]{g.apiId, g.name, g.targetUrl, g.proxyUrl, g.region, g.createdDate.toString()});
+                    addGatewayRow(g);
                 }
             });
             return new GatewayCreation.DeployedGateway(g.region, g.apiId, g.proxyUrl);
@@ -764,12 +764,21 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
+     * Adds gateway's row to the AWS Gateways table, its fields in the order of the table's columns. Refresh List, Create
+     * Gateway, MCP creation and mass gateway setup each add their gateways through here.
+     */
+    private void addGatewayRow(AwsIpRotatorManager.AwsIpRotatorGateway gateway) {
+        gatewaysTableModel.addRow(new Object[]{gateway.apiId, gateway.name, gateway.targetUrl, gateway.proxyUrl,
+                gateway.region, gateway.createdDate.toString()});
+    }
+
+    /**
      * Create the AWS Gateway Management panel
      */
     private JPanel createAWSManagementPanel() {
         JPanel panel = new JPanel(new BorderLayout(10, 10));
 
-        // Gateway list table
+        // Gateway list table; addGatewayRow fills a row in this order.
         String[] columnNames = {"API ID", "Name", "Target URL", "Proxy URL", "Region", "Created"};
         gatewaysTableModel = new DefaultTableModel(columnNames, 0) {
             @Override
@@ -1201,15 +1210,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         // Each region's results are streamed into the table as soon as that region returns, so the UI never blocks on
         // all regions; they stop once Test Connection replaces the connection, as the table then follows the new one.
         var refresh = new GatewayTableRefresh(() -> session.check(manager),
-                gateway -> gatewaysTableModel.addRow(new Object[]{
-                    gateway.apiId,
-                    gateway.name,
-                    gateway.targetUrl,
-                    gateway.proxyUrl,
-                    gateway.region,
-                    gateway.createdDate.toString()
-                }),
-                mappingUpdates::targetRead);
+                this::addGatewayRow, mappingUpdates::targetRead);
         SwingWorker<Integer, Void> worker = new SwingWorker<>() {
             @Override
             protected Integer doInBackground() {
@@ -1365,16 +1366,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         List<String> failures = (List<String>) result.get("failures");
                         var report = new CreationReport(successGateways, failures, dropped, connection);
 
-                        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : report.rows()) {
-                            gatewaysTableModel.addRow(new Object[]{
-                                gateway.apiId,
-                                gateway.name,
-                                gateway.targetUrl,
-                                gateway.proxyUrl,
-                                gateway.region,
-                                gateway.createdDate.toString()
-                            });
-                        }
+                        report.rows().forEach(AwsIpRotatorExtension.this::addGatewayRow);
 
                         JOptionPane.showMessageDialog(mainPanel, report.summary(), report.title(),
                             report.failed() ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE);
@@ -2048,10 +2040,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         progressDialog.setResizable(false);
 
         var end = new MassSetupEnd(selectedHosts, skippedHosts, config.mappings, new MassSetupEnd.Ui() {
-            @Override public void row(AwsIpRotatorManager.AwsIpRotatorGateway gw) {
-                gatewaysTableModel.addRow(new Object[]{gw.apiId, gw.name, gw.targetUrl, gw.proxyUrl, gw.region,
-                    gw.createdDate.toString()});
-            }
+            @Override public void row(AwsIpRotatorManager.AwsIpRotatorGateway gateway) { addGatewayRow(gateway); }
             @Override public void mapping(DomainConfig mapping) { mappingsTableModel.show(mapping); }
             @Override public void saveMappings() { saveDomainMappings(); }
             @Override public void summary(String title, String text, boolean warning) {
