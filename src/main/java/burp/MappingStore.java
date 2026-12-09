@@ -25,7 +25,10 @@ import java.util.function.Supplier;
  * is written in that script or in its xn-- form. A mapping is named by {@link #name}: its host in lower case, in its
  * xn-- form. The one exception is a mapping a project saved under a host IDNA cannot convert, from before Add Domain
  * refused such a host: it is kept under that host in lower case (see {@link #load}). Every path that adds, edits,
- * removes or looks up a mapping goes through here.
+ * removes or looks up a mapping goes through here. Mass gateway setup ({@link MassSetupHosts}) groups the hosts of its
+ * requests by their lower case itself, so that it skips a host in another script under the name Burp gave it, as the
+ * target parser refuses that host, rather than renaming it or failing on it here; each host it makes gateways for is
+ * ASCII, which this store names by its lower case too, and it adds their mappings through here.
  *
  * Edited on Swing's event thread while Burp's request threads look mappings up, so the store is concurrent.
  */
