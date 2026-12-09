@@ -25,6 +25,19 @@ class AwsSessionTest {
         connected.add(manager + " gatewayAdministration=" + gatewayAdministration);
     }
 
+    /** What Test Connection to AWS was told when its test ended: the dialog it shows. */
+    private final List<String> testEnded = new ArrayList<>();
+
+    private final AwsSession.Tested tab = new AwsSession.Tested() {
+        @Override public void connected(AwsIpRotatorManager manager) {
+            testEnded.add("connected " + manager);
+        }
+
+        @Override public void failed(String reason) {
+            testEnded.add("failed: " + reason);
+        }
+    };
+
     @Test void aProjectThatSavedNoLoginOpensWithoutCallingAws() {
         AwsSession session = session(login -> { throw new AssertionError("AWS called"); });
 
@@ -234,6 +247,130 @@ class AwsSessionTest {
         session.close();
 
         assertEquals(List.of(automatic), closed);
+    }
+
+    @Test void testConnectionConnectsOffTheClickingThreadAndTellsTheTabOnTheUiThread() {
+        AwsIpRotatorManager manager = new AwsIpRotatorManager();
+        AwsSession session = session(login -> manager);
+
+        assertTrue(session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab));
+        assertEquals(List.of(), awsCalls, "The click returns without waiting for AWS");
+
+        run(background);
+        assertEquals(List.of(AwsLogin.profile("assessment", "us-east-1")), awsCalls);
+        assertEquals(List.of(), testEnded, "The result reaches the tab on its own thread");
+
+        run(ui);
+        assertEquals(List.of("connected " + manager), testEnded);
+    }
+
+    @Test void aSecondTestConnectionIsRefusedUntilTheRunningOneHasToldTheTab() {
+        AwsIpRotatorManager manager = new AwsIpRotatorManager();
+        AwsSession session = session(login -> manager);
+        session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
+
+        assertFalse(session.startTest(AwsLogin.profile("other", "eu-west-2"), tab));
+        run(background);
+        assertFalse(session.startTest(AwsLogin.profile("other", "eu-west-2"), tab), "Its result has not reached the tab yet");
+        run(ui);
+
+        assertEquals(List.of(AwsLogin.profile("assessment", "us-east-1")), awsCalls);
+        assertEquals(List.of("connected " + manager), testEnded);
+        assertTrue(session.startTest(AwsLogin.profile("other", "eu-west-2"), tab), "Once it has, the tab can test again");
+    }
+
+    @Test void aTestConnectionThatConnectsClosesTheConnectionItReplacesSavesItsLoginLogsItAndHandsTheTabItsConnection() {
+        settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
+        AwsIpRotatorManager automatic = closeable();
+        AwsIpRotatorManager tested = closeable();
+        AwsSession session = session(login -> login.method() == AwsLogin.Method.DEFAULT_CREDENTIALS ? automatic : tested);
+        session.reopen(this::use);
+        run(background);
+        run(ui);
+
+        session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
+        run(background);
+        run(ui);
+
+        assertEquals(List.of("connected " + tested), testEnded);
+        assertEquals(List.of(automatic), closed);
+        assertEquals(List.of("Connected to AWS in eu-west-2 with the Default Credentials saved in this project",
+                "Successfully connected to AWS in region: us-east-1"), output);
+        assertEquals(List.of(), errors);
+        assertEquals(AwsLogin.profile("assessment", "us-east-1"), settings.login());
+    }
+
+    @Test void aTestConnectionThatFailsClosesTheConnectionItReplacesKeepsTheSavedLoginLogsWhyAndTellsTheTabWhy() {
+        AwsLogin saved = AwsLogin.defaultCredentials("eu-west-2");
+        settings.saveLogin(saved);
+        AwsIpRotatorManager automatic = closeable();
+        AwsSession session = session(login -> {
+            if (login.method() == AwsLogin.Method.DEFAULT_CREDENTIALS) return automatic;
+            throw new IllegalStateException("The config profile (typo) could not be found");
+        });
+        session.reopen(this::use);
+        run(background);
+        run(ui);
+
+        session.startTest(AwsLogin.profile("typo", "us-east-1"), tab);
+        run(background);
+        run(ui);
+
+        assertEquals(List.of("failed: The config profile (typo) could not be found"), testEnded);
+        assertEquals(List.of(automatic), closed);
+        assertEquals(List.of("Failed to connect to AWS: The config profile (typo) could not be found"), errors);
+        assertEquals(saved, settings.login());
+    }
+
+    @Test void theSavedLoginsConnectionReachingTheUiAfterTestConnectionStartsIsClosedNotUsedEvenBeforeTheTestCallsAws() {
+        settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
+        settings.saveGatewayAdministration(true);
+        AwsIpRotatorManager automatic = closeable();
+        AwsIpRotatorManager tested = closeable();
+        AwsSession session = session(login -> login.method() == AwsLogin.Method.DEFAULT_CREDENTIALS ? automatic : tested);
+        session.reopen(this::use);
+        run(background);
+
+        session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
+        run(ui);
+
+        assertEquals(List.of(), connected, "The tab shows the login being tested, so the saved one's connection is not used");
+        assertEquals(List.of(automatic), closed);
+        assertEquals(List.of(), output);
+
+        run(background);
+        run(ui);
+        assertEquals(List.of("connected " + tested), testEnded);
+    }
+
+    @Test void aTestConnectionThatConnectsAfterTheExtensionUnloadsClosesItsConnectionAndShowsNothing() {
+        AwsIpRotatorManager tested = closeable();
+        AwsSession session = session(login -> tested);
+        session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
+
+        session.close();
+        run(background);
+        run(ui);
+
+        assertEquals(List.of(tested), closed);
+        assertEquals(List.of(), testEnded);
+        assertEquals(List.of(), output);
+        assertEquals(List.of(), errors);
+    }
+
+    @Test void aTestConnectionWhoseResultIsStillOnItsWayToTheTabAsTheExtensionUnloadsClosesItsConnectionAndShowsNothing() {
+        AwsIpRotatorManager tested = closeable();
+        AwsSession session = session(login -> tested);
+        session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
+
+        run(background);
+        session.close();
+        run(ui);
+
+        assertEquals(List.of(tested), closed);
+        assertEquals(List.of(), testEnded);
+        assertEquals(List.of(), output);
+        assertEquals(List.of(), errors);
     }
 
     private final List<AwsIpRotatorManager> closed = new ArrayList<>();
