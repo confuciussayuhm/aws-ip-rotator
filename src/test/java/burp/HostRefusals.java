@@ -21,4 +21,12 @@ final class HostRefusals {
                 + "carry the host in: it converts a host by IDNA 2003, which knows only the characters of Unicode 3.2. "
                 + "Add the host's xn-- form instead, as Proxy history shows it.";
     }
+
+    /**
+     * The refusal of host that IDNA cannot convert, giving IDNA's own reason, such as "An unassigned code point was found
+     * in the input" and the label it names, and no request for an xn-- form.
+     */
+    static String idnaCannotConvert(String host, String reason) {
+        return "The host " + host + " cannot be converted to its xn-- form, the form requests carry it in: " + reason + ".";
+    }
 }

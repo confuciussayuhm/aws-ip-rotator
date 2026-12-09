@@ -26,7 +26,9 @@ final class HostName {
      * host, where a browser sends xn--fa-hia.de, so a host holding any of them is refused before it is converted, and
      * the refusal asks for the host's xn-- form, which is ASCII and so is only lower-cased. IDNA 2003 knows only the
      * characters of Unicode 3.2 too, so it refuses a host holding a letter assigned since, such as U+0D7A, that browsers
-     * convert; that refusal names the character and asks for the xn-- form the same way.
+     * convert; that refusal names the character and asks for the xn-- form the same way, unless the host also holds a
+     * code point no Unicode version has assigned, which browsers refuse too, so the host has no xn-- form to ask for:
+     * that host is refused with IDNA's own reason.
      *
      * @throws IllegalArgumentException when the host holds one of those four characters, or IDNA cannot convert a host
      *     in another script, saying why
@@ -60,9 +62,12 @@ final class HostName {
         try {
             return IDN.toASCII(host);
         } catch (IllegalArgumentException e) {
-            refuseIfHolding(host, HostName::unknownToIdna2003, ", which the extension cannot convert to the xn-- form "
-                    + "requests carry the host in: it converts a host by IDNA 2003, which knows only the characters of "
-                    + "Unicode 3.2.", e);
+            // Browsers refuse a host holding a code point still unassigned too, so it has no xn-- form to ask for.
+            if (host.codePoints().allMatch(Character::isDefined)) {
+                refuseIfHolding(host, HostName::unknownToIdna2003, ", which the extension cannot convert to the xn-- "
+                        + "form requests carry the host in: it converts a host by IDNA 2003, which knows only the "
+                        + "characters of Unicode 3.2.", e);
+            }
             // IDN wraps the ParseException that says why; its own message would start with that exception's class.
             String reason = e.getCause() instanceof ParseException cause ? cause.getMessage() : e.getMessage();
             throw new IllegalArgumentException("The host " + host + " cannot be converted to its xn-- form, the form "

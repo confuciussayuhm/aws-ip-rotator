@@ -229,6 +229,23 @@ class MappingStoreTest {
         assertEquals(List.of(), names());
     }
 
+    /**
+     * A host holding U+0378, which no Unicode version has assigned, and the Malayalam letter U+0D7A, from Unicode 5.1, in
+     * either order: browsers refuse it for U+0378, so Proxy history has no xn-- form of it to add instead.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\u0378\u0D7A.example | \u0378\u0D7A",
+            "\u0D7A\u0378.example | \u0D7A\u0378"})
+    void addDomainRefusesAHostWithACodePointStillUnassignedAndALetterNewerThanUnicode32GivingIdnasReasonAndNoXnFormHint(
+            String host, String label) {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals(HostRefusals.idnaCannotConvert(host, "An unassigned code point was found in the input " + label),
+                e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
     @Test void addDomainGivenTheXnFormBrowsersSendForAHostWithSharpSMakesThatMappingWhichItsRequestsFind() {
         var addition = mappings.add("XN--FA-HIA.de");
 
@@ -380,6 +397,21 @@ class MappingStoreTest {
 
         assertSame(kept, mappings.remove("Faß.de"));
         assertEquals(List.of("api.example.com"), names());
+    }
+
+    @Test void aProjectMappingSavedUnderAHostWithACodePointStillUnassignedAndALetterNewerThanUnicode32IsKeptWithIdnasReason() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("\u0D7A\u0378.Example", true, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", true, WEST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "\u0D7A\u0378.example"), names());
+        assertEquals(List.of(EAST), urls(mappings.find("\u0D7A\u0378.example")));
+        assertEquals(List.of("Kept the domain mapping \u0D7A\u0378.example, but no request can match it: "
+                + HostRefusals.idnaCannotConvert("\u0D7A\u0378.Example", "An unassigned code point was found in the input "
+                        + "\u0D7A\u0378") + " Remove Domain in Domain Mappings removes it."), log);
     }
 
     @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {
