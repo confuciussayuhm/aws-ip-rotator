@@ -517,15 +517,21 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
             if (domain != null && !domain.trim().isEmpty()) {
                 domain = domain.trim();
-                if (config.mappings.find(domain) != null) {
+                MappingStore.Addition addition;
+                try {
+                    addition = config.mappings.add(domain);
+                } catch (IllegalArgumentException ex) {
+                    JOptionPane.showMessageDialog(mainPanel, ex.getMessage(), "Invalid Domain", JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
+                if (addition.mapping() == null) {
                     JOptionPane.showMessageDialog(mainPanel,
                         "Domain already exists!",
                         "Duplicate Domain",
                         JOptionPane.WARNING_MESSAGE);
                 } else {
-                    DomainConfig dc = config.mappings.ensure(domain);
-                    mappingsTableModel.addMapping(dc);
-                    logging.logToOutput("Added domain: " + dc.getDomain());
+                    mappingsTableModel.addMapping(addition.mapping());
+                    logging.logToOutput(addition.message());
                     saveDomainMappings();
                 }
             }

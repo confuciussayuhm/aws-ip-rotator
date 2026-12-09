@@ -132,6 +132,56 @@ class MappingStoreTest {
         assertEquals(List.of("xn--bcher-kva.example"), names());
     }
 
+    @Test void addDomainKeepsAHostInAnotherScriptUnderItsXnFormAndItsLogLineNamesBothForms() {
+        var addition = mappings.add("bücher.example");
+
+        assertEquals("xn--bcher-kva.example", addition.mapping().getDomain());
+        assertEquals("Added domain: xn--bcher-kva.example (entered as bücher.example)", addition.message());
+        assertSame(addition.mapping(), mappings.find("xn--bcher-kva.example"));
+        assertTrue(addition.mapping().isEnabled());
+        assertEquals(0, addition.mapping().getGatewayCount());
+    }
+
+    @Test void addDomainGivenAHostInAnotherScriptInAnotherCaseOrInItsXnFormFindsItsMappingAndMakesNoSecond() {
+        DomainConfig mapping = mappings.add("bücher.example").mapping();
+
+        assertEquals(new MappingStore.Addition(null, null), mappings.add("BÜCHER.example"));
+        assertEquals(new MappingStore.Addition(null, null), mappings.add("xn--bcher-kva.example"));
+        assertEquals(List.of("xn--bcher-kva.example"), names());
+        assertSame(mapping, mappings.find("bücher.example"));
+    }
+
+    @Test void createGatewayForTheXnFormOfAHostAddDomainWasGivenInItsScriptAddsToThatOneMapping() {
+        DomainConfig mapping = mappings.add("bücher.example").mapping();
+
+        var result = MappingAddition.add(mappings, Target.parse("https://xn--bcher-kva.example"),
+                List.of(new GatewayCreation.DeployedGateway("us-east-1", "abc123defg", EAST + "/")), true, reason -> fail(reason));
+
+        assertEquals("xn--bcher-kva.example", result.domain());
+        assertEquals(List.of("xn--bcher-kva.example"), names());
+        assertEquals(List.of(EAST), urls(mapping));
+    }
+
+    @Test void addDomainRefusesAHostIdnaCannotConvertSayingWhyAndMakesNoMapping() {
+        String emoji = "😀.example";
+
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(emoji));
+
+        assertEquals("The host " + emoji + " cannot be converted to its xn-- form, the form requests carry it in: "
+                + "An unassigned code point was found in the input 😀.", e.getMessage());
+        assertEquals(List.of(), names());
+        assertNull(mappings.find(emoji), "A host with no xn-- form has no mapping to find");
+    }
+
+    @Test void addDomainKeepsAnAsciiHostInLowerCaseAndLogsItAsBefore() {
+        var addition = mappings.add("API.Example.com");
+
+        assertEquals("api.example.com", addition.mapping().getDomain());
+        assertEquals("Added domain: api.example.com", addition.message());
+        assertEquals(new MappingStore.Addition(null, null), mappings.add("api.example.COM"));
+        assertEquals(List.of("api.example.com"), names());
+    }
+
     @Test void aWeightEditChangesOnlyThatGatewaysWeightAndKeepsItWhereItIs() {
         mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
         mappings.addGateway("api.example.com", new GatewayConfig(WEST, "eu-west-1", 30));

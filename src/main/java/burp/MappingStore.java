@@ -84,14 +84,40 @@ final class MappingStore {
         }
     }
 
-    /** The host's mapping, or null when there is none. */
+    /** The host's mapping, or null when there is none. A host IDNA cannot convert has none. */
     DomainConfig find(String host) {
-        return host == null ? null : mappings.get(name(host));
+        if (host == null) return null;
+        try {
+            return mappings.get(name(host));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** The host's mapping, made (enabled, with no gateway) when there is none. */
     DomainConfig ensure(String host) {
         return mappings.computeIfAbsent(name(host), newMapping);
+    }
+
+    /**
+     * What Add Domain did: the mapping it made and the line for the extension output, or both null when the host
+     * already had a mapping.
+     */
+    record Addition(DomainConfig mapping, String message) {}
+
+    /**
+     * Add Domain: makes the mapping of host, as the operator entered it, enabled with no gateway. A host in another
+     * script is kept under its xn-- form ({@link #name}), and the line names the form entered too. When the host already
+     * has a mapping, whatever case or form it was entered in, nothing changes.
+     *
+     * @throws IllegalArgumentException when IDNA cannot convert the host, saying why; nothing changes
+     */
+    Addition add(String host) {
+        String name = name(host);
+        DomainConfig made = newMapping.apply(name);
+        if (mappings.putIfAbsent(name, made) != null) return new Addition(null, null);
+        boolean converted = !name.equals(host.toLowerCase(Locale.ROOT));
+        return new Addition(made, "Added domain: " + name + (converted ? " (entered as " + host + ")" : ""));
     }
 
     /**
