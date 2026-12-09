@@ -228,30 +228,19 @@ class MappingStoreTest {
     }
 
     /**
-     * A host holding U+0378, which no Unicode version has assigned, and the Malayalam letter U+0D7A, from Unicode 5.1, in
-     * either order: browsers refuse it for U+0378, so Proxy history has no xn-- form of it to add instead.
+     * A host holding U+0378, which no Unicode version has assigned, and, in either order, a character the extension
+     * would otherwise refuse with a request for the host's xn-- form: the Malayalam letter U+0D7A, from Unicode 5.1, or
+     * the sharp s U+00DF, which browsers keep but IDNA 2003 changes. Browsers refuse the host for U+0378, so Proxy
+     * history has no xn-- form of it to add instead.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "\u0378\u0D7A.example | \u0378\u0D7A",
-            "\u0D7A\u0378.example | \u0D7A\u0378"})
-    void addDomainRefusesAHostWithACodePointStillUnassignedAndALetterNewerThanUnicode32GivingIdnasReasonAndNoXnFormHint(
-            String host, String label) {
-        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
-
-        assertEquals(HostRefusals.unassignedCodePoint(host, label), e.getMessage());
-        assertEquals(List.of(), names());
-    }
-
-    /**
-     * A host holding U+0378, which no Unicode version has assigned, and a character browsers keep but IDNA 2003 changes,
-     * in either order: browsers refuse it for U+0378, so Proxy history has no xn-- form of it to add instead.
-     */
-    @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {
+            "\u0D7A\u0378.example | \u0D7A\u0378",
             "fa\u00DF\u0378.de | fa\u00DF\u0378",
             "\u0378fa\u00DF.de | \u0378fa\u00DF"})
-    void addDomainRefusesAHostWithACodePointStillUnassignedAndSharpSGivingIdnasReasonAndNoXnFormHint(String host, String label) {
+    void addDomainRefusesAHostWithACodePointStillUnassignedWhateverElseItHoldsGivingIdnasReasonAndNoXnFormHint(
+            String host, String label) {
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
         assertEquals(HostRefusals.unassignedCodePoint(host, label), e.getMessage());
