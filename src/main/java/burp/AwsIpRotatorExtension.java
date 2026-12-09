@@ -2051,12 +2051,15 @@ public class AwsIpRotatorExtension implements BurpExtension {
             @Override public void error(String line) { logging.logToError(line); }
         });
 
-        SwingWorker<Map<String, Object>, String> worker = new SwingWorker<>() {
+        // Under each host's domain, the gateways the setup made and the regions that failed, each as "region: cause".
+        record SetupResult(Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>> successByHost,
+                           Map<String, List<String>> failuresByHost) {}
+
+        SwingWorker<SetupResult, String> worker = new SwingWorker<>() {
             private final AtomicInteger completedOps = new AtomicInteger(0);
 
             @Override
-            protected Map<String, Object> doInBackground() {
-                Map<String, Object> result = new HashMap<>();
+            protected SetupResult doInBackground() {
                 Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>> successByHost = Collections.synchronizedMap(new LinkedHashMap<>());
                 Map<String, List<String>> failuresByHost = Collections.synchronizedMap(new LinkedHashMap<>());
 
@@ -2109,9 +2112,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     executor.shutdown();
                 }
 
-                result.put("successByHost", successByHost);
-                result.put("failuresByHost", failuresByHost);
-                return result;
+                return new SetupResult(successByHost, failuresByHost);
             }
 
             @Override
@@ -2125,7 +2126,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
             }
 
             @Override
-            @SuppressWarnings("unchecked")
             protected void done() {
                 progressDialog.dispose();
                 // The AWS Gateways table lists the extension's connection: gateways made through a replaced one join
@@ -2133,9 +2133,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 JobConnection connection = session.jobConnection(manager);
                 if (!connection.mayReport()) return;
                 try {
-                    Map<String, Object> result = get();
-                    end.finish((Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>>) result.get("successByHost"),
-                        (Map<String, List<String>>) result.get("failuresByHost"), cancelled.get(), connection);
+                    SetupResult result = get();
+                    end.finish(result.successByHost(), result.failuresByHost(), cancelled.get(), connection);
                 } catch (Exception ex) {
                     logging.logToError("Failed to process mass gateway setup results: " + ex.getMessage());
                     JOptionPane.showMessageDialog(mainPanel,
