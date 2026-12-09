@@ -179,8 +179,7 @@ class MappingStoreTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
-        assertEquals("The host " + host + " cannot be converted to its xn-- form, the form requests carry it in: "
-                + "The label in the input is too long.", e.getMessage());
+        assertEquals(HostRefusals.idnaCannotConvert(host, "The label in the input is too long"), e.getMessage());
         assertEquals(List.of(), names());
     }
 
@@ -224,8 +223,58 @@ class MappingStoreTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
-        assertEquals("The host \u0378.example cannot be converted to its xn-- form, the form requests carry it in: "
-                + "An unassigned code point was found in the input \u0378.", e.getMessage());
+        assertEquals(HostRefusals.unassignedCodePoint(host, "\u0378"), e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
+    /**
+     * A host holding U+0378, which no Unicode version has assigned, and, in either order, a character the extension
+     * would otherwise refuse with a request for the host's xn-- form: the Malayalam letter U+0D7A, from Unicode 5.1, or
+     * the sharp s U+00DF, which browsers keep but IDNA 2003 changes. Browsers refuse the host for U+0378, so Proxy
+     * history has no xn-- form of it to add instead.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\u0378\u0D7A.example | \u0378\u0D7A",
+            "\u0D7A\u0378.example | \u0D7A\u0378",
+            "fa\u00DF\u0378.de | fa\u00DF\u0378",
+            "\u0378fa\u00DF.de | \u0378fa\u00DF"})
+    void addDomainRefusesAHostWithACodePointStillUnassignedWhateverElseItHoldsGivingIdnasReasonAndNoXnFormHint(
+            String host, String label) {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals(HostRefusals.unassignedCodePoint(host, label), e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
+    /**
+     * A host whose label mixes a right-to-left letter, Hebrew alef, with a left-to-right one, in either order: IDNA names
+     * the label straight after its reason's full stop, which the refusal parts from the label as a sentence would.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\u05D0a.example | \u05D0a",
+            "a\u05D0.example | a\u05D0"})
+    void addDomainRefusesAHostWithMixedDirectionLettersGivingIdnasReasonApartFromTheLabelItNames(String host, String label) {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals(HostRefusals.mixedDirections(host, label), e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
+    /**
+     * A host whose label holds a code point IDNA prohibits, the private-use U+E000 after its letter or the left-to-right
+     * mark U+200E before it: IDNA names the label straight after "input", which the refusal parts from the label as a
+     * sentence would.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "a\uE000.example | a\uE000",
+            "\u200Ea.example | \u200Ea"})
+    void addDomainRefusesAHostWithACodePointIdnaProhibitsGivingIdnasReasonApartFromTheLabelItNames(String host, String label) {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals(HostRefusals.prohibitedCodePoint(host, label), e.getMessage());
         assertEquals(List.of(), names());
     }
 
@@ -380,6 +429,51 @@ class MappingStoreTest {
 
         assertSame(kept, mappings.remove("Faß.de"));
         assertEquals(List.of("api.example.com"), names());
+    }
+
+    @Test void aProjectMappingSavedUnderAHostWithACodePointStillUnassignedAndALetterNewerThanUnicode32IsKeptWithIdnasReason() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("\u0D7A\u0378.Example", true, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", true, WEST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "\u0D7A\u0378.example"), names());
+        assertEquals(List.of(EAST), urls(mappings.find("\u0D7A\u0378.example")));
+        assertEquals(List.of("Kept the domain mapping \u0D7A\u0378.example, but no request can match it: "
+                + HostRefusals.unassignedCodePoint("\u0D7A\u0378.Example", "\u0D7A\u0378")
+                + " Remove Domain in Domain Mappings removes it."), log);
+    }
+
+    @Test void aProjectMappingSavedUnderAHostWithMixedDirectionLettersIsKeptWithIdnasReasonApartFromTheLabelItNames() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("\u05D0a.Example", true, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", true, WEST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "\u05D0a.example"), names());
+        assertEquals(List.of(EAST), urls(mappings.find("\u05D0a.example")));
+        assertEquals(List.of("Kept the domain mapping \u05D0a.example, but no request can match it: "
+                + HostRefusals.mixedDirections("\u05D0a.Example", "\u05D0a") + " Remove Domain in Domain Mappings removes it."),
+                log);
+    }
+
+    @Test void aProjectMappingSavedUnderAHostWithACodePointIdnaProhibitsIsKeptWithIdnasReasonApartFromTheLabelItNames() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("a\uE000.Example", true, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", true, WEST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "a\uE000.example"), names());
+        assertEquals(List.of(EAST), urls(mappings.find("a\uE000.example")));
+        assertEquals(List.of("Kept the domain mapping a\uE000.example, but no request can match it: "
+                + HostRefusals.prohibitedCodePoint("a\uE000.Example", "a\uE000") + " Remove Domain in Domain Mappings removes it."),
+                log);
     }
 
     @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {

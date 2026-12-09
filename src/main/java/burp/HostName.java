@@ -2,6 +2,7 @@ package burp;
 
 import java.net.IDN;
 import java.text.ParseException;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -26,10 +27,15 @@ final class HostName {
      * host, where a browser sends xn--fa-hia.de, so a host holding any of them is refused before it is converted, and
      * the refusal asks for the host's xn-- form, which is ASCII and so is only lower-cased. IDNA 2003 knows only the
      * characters of Unicode 3.2 too, so it refuses a host holding a letter assigned since, such as U+0D7A, that browsers
-     * convert; that refusal names the character and asks for the xn-- form the same way.
+     * convert; that refusal names the character and asks for the xn-- form the same way. A host that also holds a code
+     * point the Unicode version Java knows (15.0 on Java 21) has not assigned, such as U+0378, gets neither refusal and
+     * is refused with IDNA's own reason: browsers refuse a host holding a code point no Unicode version has assigned,
+     * so it has no xn-- form to ask for. A letter assigned in a later Unicode version than Java's, such as U+2EBF0 from
+     * Unicode 15.1, counts as unassigned too.
      *
-     * @throws IllegalArgumentException when the host holds one of those four characters, or IDNA cannot convert a host
-     *     in another script, saying why
+     * @throws IllegalArgumentException when the host holds one of those four characters or a letter IDNA 2003 does not
+     *     know, naming it and asking for the host's xn-- form, or when IDNA cannot convert the host for another reason,
+     *     such as a code point Java's Unicode has not assigned, giving IDNA's reason with any label it names set apart
      */
     static String name(String host) {
         return (isAscii(host) ? host : toAscii(host)).toLowerCase(Locale.ROOT);
@@ -54,20 +60,50 @@ final class HostName {
     private static final String XN_FORM_HINT = "Add the host's xn-- form instead, as Proxy history shows it.";
 
     private static String toAscii(String host) {
-        refuseIfHolding(host, DEVIATIONS::contains, ". Browsers keep it in the xn-- form they send the host in, but the "
-                + "extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not match the "
-                + "host's requests.", null);
+        // A host holding a code point Java's Unicode has not assigned gets no request for its xn-- form; name says why.
+        boolean allAssigned = host.codePoints().allMatch(Character::isDefined);
+        if (allAssigned) {
+            refuseIfHolding(host, DEVIATIONS::contains, ". Browsers keep it in the xn-- form they send the host in, but "
+                    + "the extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not "
+                    + "match the host's requests.", null);
+        }
         try {
             return IDN.toASCII(host);
         } catch (IllegalArgumentException e) {
-            refuseIfHolding(host, HostName::unknownToIdna2003, ", which the extension cannot convert to the xn-- form "
-                    + "requests carry the host in: it converts a host by IDNA 2003, which knows only the characters of "
-                    + "Unicode 3.2.", e);
+            if (allAssigned) {
+                refuseIfHolding(host, HostName::unknownToIdna2003, ", which the extension cannot convert to the xn-- "
+                        + "form requests carry the host in: it converts a host by IDNA 2003, which knows only the "
+                        + "characters of Unicode 3.2.", e);
+            }
             // IDN wraps the ParseException that says why; its own message would start with that exception's class.
             String reason = e.getCause() instanceof ParseException cause ? cause.getMessage() : e.getMessage();
             throw new IllegalArgumentException("The host " + host + " cannot be converted to its xn-- form, the form "
-                    + "requests carry it in: " + reason + ".", e);
+                    + "requests carry it in: " + labelSetApart(reason) + ".", e);
         }
+    }
+
+    /**
+     * The reasons IDNA follows straight with the label they name, as IDNA writes them: one for a label that breaks the
+     * BiDi rules, such as one mixing right-to-left and left-to-right letters, "...BiDi code points.\u05D0a", and one for a
+     * label holding a code point IDNA prohibits, such as the private-use U+E000, "...found in the inputa\uE000".
+     */
+    private static final List<String> REASONS_GLUED_TO_THEIR_LABEL = List.of(
+            "The input does not conform to the rules for BiDi code points.",
+            "A prohibited code point was found in the input");
+
+    /**
+     * IDNA's reason with the label it names set apart, as a refusal gives it: a reason among
+     * {@link #REASONS_GLUED_TO_THEIR_LABEL} loses any full stop it ends with and is parted from its label by ": ",
+     * "...BiDi code points: \u05D0a" and "...found in the input: a\uE000". Any other reason is given as IDNA wrote it.
+     */
+    private static String labelSetApart(String reason) {
+        for (String glued : REASONS_GLUED_TO_THEIR_LABEL) {
+            if (reason.startsWith(glued) && reason.length() > glued.length()) {
+                String sentence = glued.endsWith(".") ? glued.substring(0, glued.length() - 1) : glued;
+                return sentence + ": " + reason.substring(glued.length());
+            }
+        }
+        return reason;
     }
 
     /**
@@ -88,13 +124,13 @@ final class HostName {
     }
 
     /**
-     * Whether c is a character Unicode 3.2 had not assigned, which is all IDNA 2003 knows, but Unicode has assigned
-     * since: IDNA refuses it on its own, and takes it when told to allow unassigned characters. A code point still
-     * unassigned is not one: browsers refuse a host holding it too, so there is no xn-- form to ask for.
+     * Whether c is a code point Unicode 3.2 had not assigned, which is all IDNA 2003 knows: IDNA refuses it on its own,
+     * and takes it when told to allow unassigned characters. {@link #toAscii} asks only about a host whose code points
+     * are all assigned, so there c is a character Unicode has assigned since.
      */
     private static boolean unknownToIdna2003(int c) {
         String character = Character.toString(c);
-        return c >= 0x80 && Character.isDefined(c) && !converts(character, 0) && converts(character, IDN.ALLOW_UNASSIGNED);
+        return c >= 0x80 && !converts(character, 0) && converts(character, IDN.ALLOW_UNASSIGNED);
     }
 
     private static boolean converts(String text, int flags) {
