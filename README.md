@@ -160,7 +160,7 @@ Java converts by IDNA 2003, while browsers convert by UTS #46 (IDNA 2008), and f
 
 For such a host, add its `xn--` form as Proxy history shows it for the host's requests, such as `xn--fa-hia.de`. A host in its `xn--` form is taken as typed, and its requests find the mapping. A mapping an earlier version made from such a host under another form, such as `fass.de` from `faß.de`, is an ASCII host and stays as it is; remove it and add the `xn--` form.
 
-A host holding a code point no Unicode version has assigned yet, such as U+0378, is refused with IDNA's own reason, such as `An unassigned code point was found in the input`, and no request for its `xn--` form, whatever else it holds: browsers refuse that host too, so Proxy history has no `xn--` form for it.
+A host holding a code point the Unicode version Java knows (15.0 on Java 21) has not assigned, such as U+0378, is refused with IDNA's own reason, such as `An unassigned code point was found in the input`, and no request for its `xn--` form, whatever else it holds. Browsers refuse a host holding a code point no Unicode version has assigned, such as U+0378, so Proxy history has no `xn--` form for it. A letter Unicode assigned after Java's version, such as U+2EBF0 from Unicode 15.1, counts as unassigned too, though browsers that know it convert it: for such a host, add the `xn--` form Proxy history shows.
 
 Earlier versions could save one host under two spellings, as two mappings: in two cases, or in its own script and in its `xn--` form. When such a project loads, the records merge into one mapping under the lowercase host, in its `xn--` form:
 
