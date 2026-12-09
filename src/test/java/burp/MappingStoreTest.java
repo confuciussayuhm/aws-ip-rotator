@@ -227,6 +227,43 @@ class MappingStoreTest {
                 "Merged the domain mappings Paused.example, paused.example into paused.example: a host has one mapping whatever its case"), log);
     }
 
+    @Test void aProjectHoldingAHostInItsScriptAndInItsXnFormLoadsOneMappingUnderTheXnForm() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("bücher.example", false, EAST));
+        project.setChildObject("domain_1", saved("xn--bcher-kva.example", true, EAST, WEST));
+        project.setChildObject("domain_2", saved("münchen.example", false, THIRD));
+        project.setChildObject("domain_3", saved("api.example.com", true, EAST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "xn--bcher-kva.example", "xn--mnchen-3ya.example"), names());
+        DomainConfig merged = mappings.find("xn--bcher-kva.example");
+        assertEquals(List.of(EAST, WEST), urls(merged));
+        assertTrue(merged.isEnabled());
+        assertEquals(List.of(THIRD), urls(mappings.find("xn--mnchen-3ya.example")));
+        assertFalse(mappings.find("xn--mnchen-3ya.example").isEnabled());
+        assertEquals(List.of(
+                "Merged the domain mappings bücher.example, xn--bcher-kva.example into xn--bcher-kva.example: a host has one "
+                        + "mapping, under the xn-- form requests carry it in",
+                "Converted the domain mapping münchen.example to xn--mnchen-3ya.example, the form requests carry it in"), log);
+    }
+
+    @Test void aProjectMappingWhoseHostIdnaCannotConvertIsSkippedWithOneLogLineAndTheOtherMappingsLoad() {
+        String emoji = "😀.example";
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved(emoji, true, EAST, WEST));
+        project.setChildObject("domain_1", saved("api.example.com", true, EAST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com"), names());
+        assertEquals(List.of("Skipped the domain mapping " + emoji + " and its 2 gateways: The host " + emoji + " cannot be "
+                + "converted to its xn-- form, the form requests carry it in: An unassigned code point was found in the input "
+                + "😀."), log);
+    }
+
     @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {
         var project = ProjectData.object();
         var settings = ProjectData.object();
@@ -283,6 +320,21 @@ class MappingStoreTest {
         var reloaded = new MappingStore();
         reloaded.load(project, message -> {});
         assertFalse(reloaded.find("api.example.com").isEnabled());
+    }
+
+    @Test void pausingAMappingLoadedFromRecordsInItsScriptAndItsXnFormKeepsItPausedOnTheNextLoad() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("😀.example", true, THIRD));
+        project.setChildObject("domain_1", saved("bücher.example", true, EAST));
+        project.setChildObject("domain_2", saved("xn--bcher-kva.example", true, WEST));
+        mappings.load(project, message -> {});
+
+        MappingStore.saveEnabled(project, mappings.find("xn--bcher-kva.example"), false);
+
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertFalse(reloaded.find("xn--bcher-kva.example").isEnabled());
+        assertEquals(List.of(EAST, WEST), urls(reloaded.find("xn--bcher-kva.example")));
     }
 
     private List<String> names() { return mappings.all().stream().map(DomainConfig::getDomain).toList(); }

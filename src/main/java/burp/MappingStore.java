@@ -21,8 +21,9 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * The Domain Mappings: one per host, whatever case the host is written in. A mapping is named by its host in lower
- * case. Every path that adds, edits, removes or looks up a mapping goes through here.
+ * The Domain Mappings: one per host, whatever case the host is written in, and for a host in another script whether it
+ * is written in that script or in its xn-- form. A mapping is named by {@link #name}: its host in lower case, in its
+ * xn-- form. Every path that adds, edits, removes or looks up a mapping goes through here.
  *
  * Edited on Swing's event thread while Burp's request threads look mappings up, so the store is concurrent.
  */
@@ -230,11 +231,14 @@ final class MappingStore {
     }
 
     /**
-     * Replaces the mappings with those the project holds. Mappings saved under hosts that differ only in case, as
-     * earlier versions could save them, load as one mapping under the lowercase host: it holds the gateways of each,
-     * once, it is enabled if any of them was, and it keeps the rotation strategy of the one saved first. Each such
-     * merge is logged. A saved gateway the store refuses (see {@link #addGateway(String, GatewayConfig, Target)}) is
-     * skipped and logged, and the rest of its mapping loads.
+     * Replaces the mappings with those the project holds. Mappings saved under hosts that differ only in case, or that
+     * name one host in its own script and in its xn-- form, as earlier versions could save them, load as one mapping
+     * under the host's {@link #name}: it holds the gateways of each, once, it is enabled if any of them was, and it
+     * keeps the rotation strategy of the one saved first. Each such merge is logged, and so is a lone mapping saved
+     * under a host in another script, which loads under its xn-- form. A saved gateway the store refuses (see
+     * {@link #addGateway(String, GatewayConfig, Target)}) is skipped and logged, and the rest of its mapping loads. A
+     * mapping saved under a host IDNA cannot convert, which no request can carry, is skipped and logged with its
+     * gateways, and the other mappings load.
      */
     void load(PersistedObject project, Consumer<String> log) {
         clear();
@@ -242,7 +246,16 @@ final class MappingStore {
         for (PersistedObject saved : children(project, "domain_")) {
             String host = saved.getString("domain");
             if (host == null) continue;
-            List<String> spellings = savedAs.computeIfAbsent(name(host), n -> new ArrayList<>());
+            String name;
+            try {
+                name = name(host);
+            } catch (IllegalArgumentException e) {
+                int gateways = children(saved, "gateway_").size();
+                log.accept("Skipped the domain mapping " + host + " and its " + gateways + " gateway" + (gateways == 1 ? "" : "s")
+                        + ": " + e.getMessage());
+                continue;
+            }
+            List<String> spellings = savedAs.computeIfAbsent(name, n -> new ArrayList<>());
             boolean first = spellings.isEmpty();
             spellings.add(host);
             DomainConfig mapping = ensure(host);
@@ -269,9 +282,13 @@ final class MappingStore {
             }
         }
         savedAs.forEach((name, spellings) -> {
+            boolean converted = !spellings.stream().allMatch(MappingStore::isAscii);
             if (spellings.size() > 1) {
                 log.accept("Merged the domain mappings " + String.join(", ", spellings) + " into " + name
-                        + ": a host has one mapping whatever its case");
+                        + (converted ? ": a host has one mapping, under the xn-- form requests carry it in"
+                                : ": a host has one mapping whatever its case"));
+            } else if (converted) {
+                log.accept("Converted the domain mapping " + spellings.get(0) + " to " + name + ", the form requests carry it in");
             }
         });
     }
@@ -309,8 +326,9 @@ final class MappingStore {
     }
 
     /**
-     * Sets the enabled flag on every domain_ record of the mapping's host, in whatever case each was saved: a project
-     * saved by an earlier version can hold several, and the next load merges them (see {@link #load}).
+     * Sets the enabled flag on every domain_ record of the mapping's host, in whatever case or form (its own script or
+     * xn--) each was saved: a project saved by an earlier version can hold several, and the next load merges them (see
+     * {@link #load}).
      *
      * @throws IllegalStateException when the project holds no record of the mapping; nothing is written
      */
@@ -321,13 +339,22 @@ final class MappingStore {
             if (!key.startsWith("domain_")) continue;
             var saved = project.getChildObject(key);
             String host = saved.getString("domain");
-            if (host != null && name.equals(name(host))) {
+            if (host != null && name.equals(savedName(host))) {
                 saved.setBoolean("enabled", enabled);
                 project.setChildObject(key, saved);
                 written = true;
             }
         }
         if (!written) throw new IllegalStateException("No project record exists for this mapping. The change was not applied.");
+    }
+
+    /** The name of the mapping a domain_ record saved under host loads into, or null for one {@link #load} skips. */
+    private static String savedName(String host) {
+        try {
+            return name(host);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /** The child objects whose keys start with prefix, in the order of the index that follows it. */
