@@ -156,9 +156,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 relayed);
     }
 
-    // Off Burp's loading thread, so a slow AWS answer does not hold up the extension loading.
+    // Off Burp's loading thread and the event thread, so a slow AWS answer holds up neither the extension loading nor
+    // Burp's window: the connection the project's saved login makes, and Test Connection to AWS.
     private static void inBackground(Runnable task) {
-        Thread thread = new Thread(task, "AWS IP Rotator: connect with the project's saved login");
+        Thread thread = new Thread(task, "AWS IP Rotator: connect to AWS");
         thread.setDaemon(true);
         thread.start();
     }
@@ -1089,23 +1090,31 @@ public class AwsIpRotatorExtension implements BurpExtension {
             allowMcp.setSelected(false);
             allowMcp.setEnabled(false);
             awsManager = null;
-            try {
-                // Saves the login in the project when it connects; a failed test leaves the saved one.
-                awsManager = session.test(login);
-            } catch (Exception failure) {
-                logging.logToError("Failed to connect to AWS: " + failure.getMessage());
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Failed to connect: " + failure.getMessage(),
-                    "Error",
-                    JOptionPane.ERROR_MESSAGE);
-                return;
-            }
-            allowMcp.setEnabled(bridgeRegistered && !unloaded);
-            logging.logToOutput("Successfully connected to AWS in region: " + region);
-            JOptionPane.showMessageDialog(mainPanel,
-                "Successfully connected to AWS!",
-                "Success",
-                JOptionPane.INFORMATION_MESSAGE);
+            // The session refuses a second test until this one's result is back, and the button says so meanwhile.
+            connectButton.setEnabled(false);
+            // Connects off the event thread and logs the result; saves the login in the project when it connects, and a
+            // failed test leaves the saved one. If the extension unloads first, nothing comes back.
+            session.startTest(login, new AwsSession.Tested() {
+                @Override
+                public void connected(AwsIpRotatorManager manager) {
+                    connectButton.setEnabled(true);
+                    awsManager = manager;
+                    allowMcp.setEnabled(bridgeRegistered && !unloaded);
+                    JOptionPane.showMessageDialog(mainPanel,
+                        "Successfully connected to AWS!",
+                        "Success",
+                        JOptionPane.INFORMATION_MESSAGE);
+                }
+
+                @Override
+                public void failed(String reason) {
+                    connectButton.setEnabled(true);
+                    JOptionPane.showMessageDialog(mainPanel,
+                        "Failed to connect: " + reason,
+                        "Error",
+                        JOptionPane.ERROR_MESSAGE);
+                }
+            });
         });
         panel.add(connectButton, gbc);
 
