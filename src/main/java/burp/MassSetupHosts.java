@@ -47,6 +47,13 @@ record MassSetupHosts(List<Host> hosts, List<Skipped> skipped) {
         return new MassSetupHosts(hosts, skipped);
     }
 
+    /** Names each host mass setup skipped, with the reason, after the rest of a message. */
+    static void appendSkipped(StringBuilder message, List<Skipped> skipped) {
+        if (skipped.isEmpty()) return;
+        message.append("\n\nSkipped, no gateway made:");
+        for (Skipped host : skipped) message.append("\n- ").append(host.host()).append(": ").append(host.reason());
+    }
+
     /**
      * The URL of a request's service: its scheme and host, and its port when that is not the scheme's default. A host
      * with a colon is written in brackets, as a URL writes an IPv6 address; only an IPv6 address then parses, so the

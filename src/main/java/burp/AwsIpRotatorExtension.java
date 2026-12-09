@@ -1892,7 +1892,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             StringBuilder message = new StringBuilder(setup.skipped().isEmpty()
                 ? "No domains found in the selected items."
                 : "No host of the selected items can have a gateway made for it.");
-            appendSkipped(message, setup.skipped());
+            MassSetupHosts.appendSkipped(message, setup.skipped());
             JOptionPane.showMessageDialog(mainPanel,
                 message.toString(),
                 "Send to AWS IP Rotator",
@@ -1930,13 +1930,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
             settings.saveChoices(GatewayChoices.Dialog.MASS_SETUP, dialog.choices());
             executeMassGatewaySetup(manager, selectedHosts, setup.skipped(), stageName, selectedRegions);
         }
-    }
-
-    /** Names each host mass setup skipped, with the reason, after the rest of a message. */
-    private static void appendSkipped(StringBuilder message, List<MassSetupHosts.Skipped> skipped) {
-        if (skipped.isEmpty()) return;
-        message.append("\n\nSkipped, no gateway made:");
-        for (MassSetupHosts.Skipped host : skipped) message.append("\n- ").append(host.host()).append(": ").append(host.reason());
     }
 
     /**
@@ -2049,6 +2042,21 @@ public class AwsIpRotatorExtension implements BurpExtension {
         progressDialog.setLocationRelativeTo(mainPanel);
         progressDialog.setResizable(false);
 
+        var end = new MassSetupEnd(selectedHosts, skippedHosts, config.mappings, new MassSetupEnd.Ui() {
+            @Override public void row(AwsIpRotatorManager.AwsIpRotatorGateway gw) {
+                gatewaysTableModel.addRow(new Object[]{gw.apiId, gw.name, gw.targetUrl, gw.proxyUrl, gw.region,
+                    gw.createdDate.toString()});
+            }
+            @Override public void mapping(DomainConfig mapping) { mappingsTableModel.show(mapping); }
+            @Override public void saveMappings() { saveDomainMappings(); }
+            @Override public void summary(String title, String text, boolean warning) {
+                JOptionPane.showMessageDialog(mainPanel, text, title,
+                    warning ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE);
+            }
+            @Override public void output(String line) { logging.logToOutput(line); }
+            @Override public void error(String line) { logging.logToError(line); }
+        });
+
         SwingWorker<Map<String, Object>, String> worker = new SwingWorker<>() {
             private final AtomicInteger completedOps = new AtomicInteger(0);
 
@@ -2126,99 +2134,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
             @SuppressWarnings("unchecked")
             protected void done() {
                 progressDialog.dispose();
-
+                // The AWS Gateways table lists the extension's connection: gateways made through a replaced one join
+                // only their mappings. After an unload the setup changes and shows nothing.
+                JobConnection connection = session.check(manager);
+                if (!connection.reports()) return;
                 try {
                     Map<String, Object> result = get();
-                    Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>> successByHost =
-                        (Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>>) result.get("successByHost");
-                    Map<String, List<String>> failuresByHost =
-                        (Map<String, List<String>>) result.get("failuresByHost");
-
-                    int totalCreated = 0;
-                    int totalFailed = 0;
-                    int domainsWithGateways = 0;
-                    // Why each created gateway the mapping store refused was left out of its mapping
-                    List<String> notMapped = new ArrayList<>();
-
-                    // Process results: create/update domain configs and UI tables
-                    for (MassSetupHosts.Host host : selectedHosts) {
-                        List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways = successByHost.get(host.domain());
-                        if (gateways == null || gateways.isEmpty()) {
-                            totalFailed += failuresByHost.getOrDefault(host.domain(), Collections.emptyList()).size();
-                            continue;
-                        }
-
-                        domainsWithGateways++;
-                        totalCreated += gateways.size();
-                        totalFailed += failuresByHost.getOrDefault(host.domain(), Collections.emptyList()).size();
-
-                        // Get or create the host's mapping
-                        DomainConfig dc = config.mappings.ensure(host.domain());
-                        // Add each gateway to domain config
-                        for (AwsIpRotatorManager.AwsIpRotatorGateway gw : gateways) {
-                            String proxyUrl = GatewayConfig.mappingUrl(gw.proxyUrl);
-                            String region = extractRegionFromUrl(proxyUrl);
-                            try {
-                                config.mappings.addGateway(host.domain(), new GatewayConfig(proxyUrl, region), host.target());
-                            } catch (IllegalArgumentException e) {
-                                notMapped.add(host.domain() + ": " + e.getMessage());
-                                logging.logToError("Mass setup left a gateway out of mapping " + host.domain() + ": " + e.getMessage());
-                            }
-
-                            // Add to AWS Gateways table
-                            gatewaysTableModel.addRow(new Object[]{
-                                gw.apiId, gw.name, gw.targetUrl, gw.proxyUrl, gw.region,
-                                gw.createdDate.toString()
-                            });
-                        }
-
-                        // Update or add to Domain Mappings table
-                        mappingsTableModel.show(dc);
-                    }
-
-                    saveDomainMappings();
-
-                    // Build summary
-                    StringBuilder summary = new StringBuilder("Mass Setup Complete:\n\n");
-                    for (MassSetupHosts.Host host : selectedHosts) {
-                        List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways = successByHost.get(host.domain());
-                        List<String> failures = failuresByHost.getOrDefault(host.domain(), Collections.emptyList());
-
-                        if (gateways != null && !gateways.isEmpty()) {
-                            StringBuilder regions = new StringBuilder();
-                            for (int i = 0; i < gateways.size(); i++) {
-                                if (i > 0) regions.append(", ");
-                                regions.append(gateways.get(i).region);
-                            }
-                            summary.append("+ ").append(host.domain()).append(": ")
-                                .append(gateways.size()).append(" gateway(s) (").append(regions).append(")\n");
-                        }
-                        for (String failure : failures) {
-                            summary.append("x ").append(host.domain()).append(": Failed in ").append(failure).append("\n");
-                        }
-                    }
-
-                    summary.append("\nTotal: ").append(totalCreated).append(" gateway(s) created across ")
-                        .append(domainsWithGateways).append(" domain(s)");
-                    if (totalFailed > 0) {
-                        summary.append(", ").append(totalFailed).append(" failed");
-                    }
-                    if (!notMapped.isEmpty()) {
-                        summary.append("\n\nCreated but not added to a domain mapping:");
-                        for (String reason : notMapped) summary.append("\n- ").append(reason);
-                    }
-                    appendSkipped(summary, skippedHosts);
-                    if (cancelled.get()) {
-                        summary.append("\n\n(Operation was cancelled)");
-                    }
-
-                    boolean clean = totalFailed == 0 && notMapped.isEmpty() && skippedHosts.isEmpty();
-                    String title = clean ? "Mass Setup Complete" : "Mass Setup Complete (with errors)";
-                    int messageType = clean ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
-                    JOptionPane.showMessageDialog(mainPanel, summary.toString(), title, messageType);
-
-                    logging.logToOutput("Mass gateway setup complete: " + totalCreated + " created, " + totalFailed + " failed");
-
+                    end.finish((Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>>) result.get("successByHost"),
+                        (Map<String, List<String>>) result.get("failuresByHost"), cancelled.get(), connection);
                 } catch (Exception ex) {
                     logging.logToError("Failed to process mass gateway setup results: " + ex.getMessage());
                     JOptionPane.showMessageDialog(mainPanel,
