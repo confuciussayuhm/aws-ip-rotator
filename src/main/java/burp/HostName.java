@@ -2,6 +2,7 @@ package burp;
 
 import java.net.IDN;
 import java.text.ParseException;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -80,21 +81,27 @@ final class HostName {
     }
 
     /**
-     * The reason IDNA gives for a label that breaks the BiDi rules, such as one mixing right-to-left and left-to-right
-     * letters, which it follows straight with the label it names: "...BiDi code points.\u05D0a". No other reason IDNA
-     * gives puts a full stop before the label it names.
+     * The reasons IDNA follows straight with the label they name, as IDNA writes them: one for a label that breaks the
+     * BiDi rules, such as one mixing right-to-left and left-to-right letters, "...BiDi code points.\u05D0a", and one for a
+     * label holding a code point IDNA prohibits, such as the private-use U+E000, "...found in the inputa\uE000".
      */
-    private static final String BIDI_REASON = "The input does not conform to the rules for BiDi code points.";
+    private static final List<String> REASONS_GLUED_TO_THEIR_LABEL = List.of(
+            "The input does not conform to the rules for BiDi code points.",
+            "A prohibited code point was found in the input");
 
     /**
-     * IDNA's reason as a refusal gives it: the label {@link #BIDI_REASON} names straight after its full stop is set apart
-     * from the sentence by ": ", "...BiDi code points: \u05D0a". Any other reason is given as IDNA wrote it.
+     * IDNA's reason as a refusal gives it: the label a reason among {@link #REASONS_GLUED_TO_THEIR_LABEL} names is set
+     * apart from the reason, less any full stop it ends with, by ": ", "...BiDi code points: \u05D0a" and "...found in the
+     * input: a\uE000". Any other reason is given as IDNA wrote it.
      */
     private static String readable(String reason) {
-        if (!reason.startsWith(BIDI_REASON) || reason.length() == BIDI_REASON.length()) {
-            return reason;
+        for (String glued : REASONS_GLUED_TO_THEIR_LABEL) {
+            if (reason.startsWith(glued) && reason.length() > glued.length()) {
+                String sentence = glued.endsWith(".") ? glued.substring(0, glued.length() - 1) : glued;
+                return sentence + ": " + reason.substring(glued.length());
+            }
         }
-        return BIDI_REASON.substring(0, BIDI_REASON.length() - 1) + ": " + reason.substring(BIDI_REASON.length());
+        return reason;
     }
 
     /**

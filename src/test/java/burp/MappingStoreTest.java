@@ -277,6 +277,22 @@ class MappingStoreTest {
         assertEquals(List.of(), names());
     }
 
+    /**
+     * A host whose label holds a code point IDNA prohibits, the private-use U+E000 after its letter or the left-to-right
+     * mark U+200E before it: IDNA names the label straight after "input", which the refusal parts from the label as a
+     * sentence would.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "a\uE000.example | a\uE000",
+            "\u200Ea.example | \u200Ea"})
+    void addDomainRefusesAHostWithACodePointIdnaProhibitsGivingIdnasReasonApartFromTheLabelItNames(String host, String label) {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals(HostRefusals.prohibitedCodePoint(host, label), e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
     @Test void addDomainGivenTheXnFormBrowsersSendForAHostWithSharpSMakesThatMappingWhichItsRequestsFind() {
         var addition = mappings.add("XN--FA-HIA.de");
 
@@ -457,6 +473,21 @@ class MappingStoreTest {
         assertEquals(List.of(EAST), urls(mappings.find("\u05D0a.example")));
         assertEquals(List.of("Kept the domain mapping \u05D0a.example, but no request can match it: "
                 + HostRefusals.mixedDirections("\u05D0a.Example", "\u05D0a") + " Remove Domain in Domain Mappings removes it."),
+                log);
+    }
+
+    @Test void aProjectMappingSavedUnderAHostWithACodePointIdnaProhibitsIsKeptWithIdnasReasonApartFromTheLabelItNames() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("a\uE000.Example", true, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", true, WEST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "a\uE000.example"), names());
+        assertEquals(List.of(EAST), urls(mappings.find("a\uE000.example")));
+        assertEquals(List.of("Kept the domain mapping a\uE000.example, but no request can match it: "
+                + HostRefusals.prohibitedCodePoint("a\uE000.Example", "a\uE000") + " Remove Domain in Domain Mappings removes it."),
                 log);
     }
 

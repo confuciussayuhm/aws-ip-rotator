@@ -37,4 +37,12 @@ final class HostRefusals {
     static String mixedDirections(String host, String label) {
         return idnaCannotConvert(host, "The input does not conform to the rules for BiDi code points: " + label);
     }
+
+    /**
+     * The refusal of host whose label holds a code point IDNA prohibits, such as the private-use U+E000 or the
+     * left-to-right mark U+200E, giving IDNA's reason and, after a colon, the label it names, such as "a\uE000".
+     */
+    static String prohibitedCodePoint(String host, String label) {
+        return idnaCannotConvert(host, "A prohibited code point was found in the input: " + label);
+    }
 }
