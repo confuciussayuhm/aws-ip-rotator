@@ -1311,7 +1311,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             SwingWorker<CreationResult, Void> worker = new SwingWorker<>() {
                 @Override
                 protected CreationResult doInBackground() {
-                    List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = Collections.synchronizedList(new ArrayList<>());
+                    List<AwsIpRotatorManager.AwsIpRotatorGateway> created = Collections.synchronizedList(new ArrayList<>());
                     List<String> failures = Collections.synchronizedList(new ArrayList<>());
 
                     // Create executor service for parallel execution
@@ -1326,7 +1326,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 AwsIpRotatorManager.AwsIpRotatorGateway gateway = manager.createGatewayInRegion(host, region, stageName);
 
                                 if (gateway != null) {
-                                    successGateways.add(gateway);
+                                    created.add(gateway);
                                     logging.logToOutput("Created gateway: " + gateway.apiId + " in " + region);
                                 } else {
                                     failures.add(region + ": " + manager.getLastError());
@@ -1350,7 +1350,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         executor.shutdown();
                     }
 
-                    return new CreationResult(successGateways, failures);
+                    return new CreationResult(created, failures);
                 }
 
                 @Override
