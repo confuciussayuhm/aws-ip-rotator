@@ -115,7 +115,8 @@ public class AwsIpRotatorManager {
         }
     }
 
-    private String getSwaggerTemplate(Target target) {
+    /** The OpenAPI (Swagger 2.0) definition the rotator imports to create a gateway for target. */
+    static String getSwaggerTemplate(Target target) {
         String targetUrl = target.url();
         // Remove trailing slash
         if (targetUrl.endsWith("/")) {
@@ -138,14 +139,8 @@ public class AwsIpRotatorManager {
           ],
           "paths": {
             "/": {
-              "get": {
+              "x-amazon-apigateway-any-method": {
                 "parameters": [
-                  {
-                    "name": "proxy",
-                    "in": "path",
-                    "required": true,
-                    "type": "string"
-                  },
                   {
                     "name": "X-My-X-Forwarded-For",
                     "in": "header",
@@ -162,15 +157,10 @@ public class AwsIpRotatorManager {
                     }
                   },
                   "requestParameters": {
-                    "integration.request.path.proxy": "method.request.path.proxy",
                     "integration.request.header.X-Forwarded-For": "method.request.header.X-My-X-Forwarded-For"
                   },
                   "passthroughBehavior": "when_no_match",
                   "httpMethod": "ANY",
-                  "cacheNamespace": "irx7tm",
-                  "cacheKeyParameters": [
-                    "method.request.path.proxy"
-                  ],
                   "type": "http_proxy"
                 }
               }
