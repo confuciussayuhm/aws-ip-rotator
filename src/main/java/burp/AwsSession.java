@@ -19,8 +19,18 @@ final class AwsSession {
         void use(AwsIpRotatorManager manager, boolean gatewayAdministration);
     }
 
-    /** What Test Connection to AWS shows when its test ends, on the UI thread. The output or error log has a line by then. */
+    /**
+     * What Test Connection to AWS shows of its test: that it started, and how it ended, on the UI thread. The output or
+     * error log has a line by the end.
+     */
     interface Tested {
+        /**
+         * The session took the test, on the clicking thread before AWS is called: the tab stops using its connection and
+         * shows that a test is running until it ends. A test the session refuses is never started, so the tab is left
+         * as it was.
+         */
+        void started();
+
         /** It connected: manager is the extension's connection now, and the project saved the login. */
         void connected(AwsIpRotatorManager manager);
 
@@ -88,16 +98,13 @@ final class AwsSession {
 
     /**
      * Test Connection to AWS: connects with login on the caller's thread, which {@link #startTest} keeps off the UI
-     * thread. The "Allow MCP gateway inventory, creation and cleanup" box the project saved is cleared first, whether or
-     * not it connects, as the tab clears that box. The connection in use is closed first too, as the tab stops using it
-     * before it tests. When it connects, the project saves login in place of the one it held; when it fails, the saved
-     * login stays.
+     * thread. The connection in use is closed first, as the tab stops using it before it tests. When it connects, the
+     * project saves login in place of the one it held; when it fails, the saved login stays.
      *
      * @throws Exception saying why it could not connect, or that the extension unloaded while it connected
      */
     AwsIpRotatorManager test(AwsLogin login) throws Exception {
         tested = true;
-        settings.saveGatewayAdministration(false);
         closeInUse();
         AwsIpRotatorManager manager = aws.connect(login);
         synchronized (this) {
@@ -112,45 +119,55 @@ final class AwsSession {
     }
 
     /**
-     * Test Connection to AWS, off the caller's thread: runs {@link #test} in the background, so Burp's window keeps
-     * responding while AWS answers, then logs the result and hands it to tab on the UI thread. From here on, the
-     * connection the project's saved login is still making is closed when it arrives, not used. If the extension
-     * unloads first, the connection the test makes is closed and tab is told nothing.
+     * Test Connection to AWS, off the caller's thread: tells tab the test {@link Tested#started started}, runs
+     * {@link #test} in the background, so Burp's window keeps responding while AWS answers, then on the UI thread clears
+     * the "Allow MCP gateway inventory, creation and cleanup" box the project saved, whether or not it connected, as the
+     * tab cleared that box, logs the result and hands it to tab. From here on, the connection the project's saved login
+     * is still making is closed when it arrives, not used. If the extension unloads first, the connection the test makes
+     * is closed and tab is told nothing more.
      *
-     * @return false, starting nothing, while an earlier test's result has not reached its tab yet
+     * While an earlier test's result has not reached its tab yet, it starts nothing and tells tab nothing.
      */
-    boolean startTest(AwsLogin login, Tested tab) {
+    void startTest(AwsLogin login, Tested tab) {
         synchronized (this) {
-            if (testing) return false;
+            if (testing) return;
             testing = true;
         }
         // test sets this too, but on its own thread: the saved login's connection may reach the UI thread first.
         tested = true;
+        tab.started();
         background.execute(() -> {
             AwsIpRotatorManager manager;
             try {
                 manager = test(login);
             } catch (Exception e) {
                 ui.execute(() -> {
-                    if (closed) return;
-                    testEnded();
+                    if (!testEnded()) return;
                     errors.accept("Failed to connect to AWS: " + e.getMessage());
                     tab.failed(e.getMessage());
                 });
                 return;
             }
             ui.execute(() -> {
-                if (closed) return; // closing the session closed manager, the connection in use
-                testEnded();
+                if (!testEnded()) return; // closing the session closed manager, the connection in use
                 output.accept("Successfully connected to AWS in region: " + login.region());
                 tab.connected(manager);
             });
         });
-        return true;
     }
 
-    private synchronized void testEnded() {
-        testing = false;
+    /**
+     * On the UI thread, as a test's result arrives: false when the extension unloaded meanwhile, and nothing changes.
+     * The MCP settings record holds the "Allow MCP to list and change mappings" box too, which the tab saves on this
+     * thread, so the gateway box is cleared here rather than on the test's thread, where the two saves could race.
+     */
+    private boolean testEnded() {
+        if (closed) return false;
+        synchronized (this) {
+            testing = false;
+        }
+        settings.saveGatewayAdministration(false);
+        return true;
     }
 
     /**

@@ -27,8 +27,14 @@ class AwsSessionTest {
 
     /** What Test Connection to AWS was told when its test ended: the dialog it shows. */
     private final List<String> testEnded = new ArrayList<>();
+    /** How often Test Connection to AWS was told a test started, which greys its button and drops its connection. */
+    private int testsStarted;
 
     private final AwsSession.Tested tab = new AwsSession.Tested() {
+        @Override public void started() {
+            testsStarted++;
+        }
+
         @Override public void connected(AwsIpRotatorManager manager) {
             testEnded.add("connected " + manager);
         }
@@ -110,26 +116,34 @@ class AwsSessionTest {
         assertEquals(saved, settings.login());
     }
 
-    @Test void aFailedTestConnectionClearsTheSavedGatewayBoxAsTheTabDoes() {
+    @Test void aFailedTestConnectionClearsTheSavedGatewayBoxAsTheTabDoesOnTheUiThreadAsItsResultArrives() {
         settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
         settings.saveGatewayAdministration(true);
+        settings.saveMappingAccess(true);
         AwsSession session = session(login -> { throw new IllegalStateException("The config profile (typo) could not be found"); });
 
-        assertThrows(IllegalStateException.class, () -> session.test(AwsLogin.profile("typo", "us-east-1")));
+        session.startTest(AwsLogin.profile("typo", "us-east-1"), tab);
+        run(background);
+        assertTrue(settings.gatewayAdministration(), "The MCP record holds the mapping box too, which the tab saves on the UI thread");
 
+        run(ui);
         assertFalse(settings.gatewayAdministration(),
                 "Test Connection unticks the box whether or not it connects, so the project must not tick it again on open");
+        assertTrue(settings.mappingAccess());
     }
 
-    @Test void aSuccessfulTestConnectionSavesItsLoginAndClearsTheSavedGatewayBox() throws Exception {
+    @Test void aSuccessfulTestConnectionSavesItsLoginAndClearsTheSavedGatewayBoxOnTheUiThreadAsItsResultArrives() {
         settings.saveLogin(AwsLogin.accessKey("AKIAEXAMPLEKEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "eu-west-2"));
         settings.saveGatewayAdministration(true);
         AwsIpRotatorManager manager = new AwsIpRotatorManager();
         AwsSession session = session(login -> manager);
 
-        assertSame(manager, session.test(AwsLogin.profile("assessment", "us-east-1")));
-
+        session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
+        run(background);
         assertEquals(AwsLogin.profile("assessment", "us-east-1"), settings.login());
+        assertTrue(settings.gatewayAdministration(), "The MCP record holds the mapping box too, which the tab saves on the UI thread");
+
+        run(ui);
         assertFalse(settings.gatewayAdministration(), "Reconnecting clears the MCP gateway opt-in, in the project too");
     }
 
@@ -253,7 +267,8 @@ class AwsSessionTest {
         AwsIpRotatorManager manager = new AwsIpRotatorManager();
         AwsSession session = session(login -> manager);
 
-        assertTrue(session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab));
+        session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
+        assertEquals(1, testsStarted, "The tab is told on the clicking thread, before AWS is called");
         assertEquals(List.of(), awsCalls, "The click returns without waiting for AWS");
 
         run(background);
@@ -264,19 +279,23 @@ class AwsSessionTest {
         assertEquals(List.of("connected " + manager), testEnded);
     }
 
-    @Test void aSecondTestConnectionIsRefusedUntilTheRunningOneHasToldTheTab() {
+    @Test void aSecondTestConnectionIsRefusedUntilTheRunningOneHasToldTheTabAndLeavesTheTabAsItWas() {
         AwsIpRotatorManager manager = new AwsIpRotatorManager();
         AwsSession session = session(login -> manager);
         session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
 
-        assertFalse(session.startTest(AwsLogin.profile("other", "eu-west-2"), tab));
+        session.startTest(AwsLogin.profile("other", "eu-west-2"), tab);
+        assertEquals(1, testsStarted, "A refused test does not tell the tab it started, so the tab changes nothing");
         run(background);
-        assertFalse(session.startTest(AwsLogin.profile("other", "eu-west-2"), tab), "Its result has not reached the tab yet");
+        session.startTest(AwsLogin.profile("other", "eu-west-2"), tab);
+        assertEquals(1, testsStarted, "Its result has not reached the tab yet");
         run(ui);
 
         assertEquals(List.of(AwsLogin.profile("assessment", "us-east-1")), awsCalls);
         assertEquals(List.of("connected " + manager), testEnded);
-        assertTrue(session.startTest(AwsLogin.profile("other", "eu-west-2"), tab), "Once it has, the tab can test again");
+        assertEquals(JobConnection.CURRENT, session.check(manager), "A refused test replaces no connection");
+        session.startTest(AwsLogin.profile("other", "eu-west-2"), tab);
+        assertEquals(2, testsStarted, "Once it has, the tab can test again");
     }
 
     @Test void aTestConnectionThatConnectsClosesTheConnectionItReplacesSavesItsLoginLogsItAndHandsTheTabItsConnection() {

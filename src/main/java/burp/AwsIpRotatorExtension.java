@@ -1086,15 +1086,20 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 default -> login = AwsLogin.defaultCredentials(region);
             }
 
-            gatewayAdmin.disable();
-            allowMcp.setSelected(false);
-            allowMcp.setEnabled(false);
-            awsManager = null;
-            // The session refuses a second test until this one's result is back, and the button says so meanwhile.
-            connectButton.setEnabled(false);
             // Connects off the event thread and logs the result; saves the login in the project when it connects, and a
-            // failed test leaves the saved one. If the extension unloads first, nothing comes back.
+            // failed test leaves the saved one. If the extension unloads first, nothing comes back. A test the session
+            // refuses, while an earlier one's result is not back, never starts, and the tab stays as it was.
             session.startTest(login, new AwsSession.Tested() {
+                @Override
+                public void started() {
+                    gatewayAdmin.disable();
+                    allowMcp.setSelected(false);
+                    allowMcp.setEnabled(false);
+                    awsManager = null;
+                    // The session refuses a second test until this one's result is back, and the button says so meanwhile.
+                    connectButton.setEnabled(false);
+                }
+
                 @Override
                 public void connected(AwsIpRotatorManager manager) {
                     connectButton.setEnabled(true);
