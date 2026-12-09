@@ -169,9 +169,7 @@ class MappingStoreTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(emoji));
 
-        assertEquals("The host " + emoji + " holds 😀 (U+1F600), which the extension cannot convert to the xn-- form "
-                + "requests carry the host in: it converts a host by IDNA 2003, which knows only the characters of Unicode "
-                + "3.2. Add the host's xn-- form instead, as Proxy history shows it.", e.getMessage());
+        assertEquals(HostRefusals.newerThanUnicode32(emoji, "😀 (U+1F600)"), e.getMessage());
         assertEquals(List.of(), names());
         assertNull(mappings.find(emoji), "A host with no xn-- form has no mapping to find");
     }
@@ -189,9 +187,7 @@ class MappingStoreTest {
     @Test void addDomainRefusesAHostWithSharpSNamingItAndAskingForTheXnFormProxyHistoryShowsAndMakesNoMapping() {
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add("faß.de"));
 
-        assertEquals("The host faß.de holds ß (U+00DF). Browsers keep it in the xn-- form they send the host in, but the "
-                + "extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not match the "
-                + "host's requests. Add the host's xn-- form instead, as Proxy history shows it.", e.getMessage());
+        assertEquals(HostRefusals.keptByBrowsersChangedByIdna2003("faß.de", "ß (U+00DF)"), e.getMessage());
         assertEquals(List.of(), names());
         assertNull(mappings.find("fass.de"), "IDNA 2003 would have named the mapping fass.de");
         assertNull(mappings.find("faß.de"));
@@ -210,9 +206,7 @@ class MappingStoreTest {
     void addDomainRefusesAHostWithAnotherCharacterBrowsersKeepButIdna2003ChangesOrDropsNamingIt(String host, String named) {
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
-        assertEquals("The host " + host + " holds " + named + ". Browsers keep it in the xn-- form they send the host in, "
-                + "but the extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not "
-                + "match the host's requests. Add the host's xn-- form instead, as Proxy history shows it.", e.getMessage());
+        assertEquals(HostRefusals.keptByBrowsersChangedByIdna2003(host, named), e.getMessage());
         assertEquals(List.of(), names());
     }
 
@@ -221,9 +215,7 @@ class MappingStoreTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
-        assertEquals("The host " + host + " holds ൺ (U+0D7A), which the extension cannot convert to the xn-- form "
-                + "requests carry the host in: it converts a host by IDNA 2003, which knows only the characters of Unicode "
-                + "3.2. Add the host's xn-- form instead, as Proxy history shows it.", e.getMessage());
+        assertEquals(HostRefusals.newerThanUnicode32(host, "ൺ (U+0D7A)"), e.getMessage());
         assertEquals(List.of(), names());
     }
 
@@ -334,10 +326,9 @@ class MappingStoreTest {
         DomainConfig kept = mappings.find("😀.example");
         assertEquals(List.of(EAST, WEST), urls(kept));
         assertFalse(kept.isEnabled());
-        assertEquals(List.of("Kept the domain mapping 😀.example, but no request can match it: The host 😀.Example holds 😀 "
-                + "(U+1F600), which the extension cannot convert to the xn-- form requests carry the host in: it converts a "
-                + "host by IDNA 2003, which knows only the characters of Unicode 3.2. Add the host's xn-- form instead, as "
-                + "Proxy history shows it. Remove Domain in Domain Mappings removes it."), log);
+        assertEquals(List.of("Kept the domain mapping 😀.example, but no request can match it: "
+                + HostRefusals.newerThanUnicode32("😀.Example", "😀 (U+1F600)") + " Remove Domain in Domain Mappings removes it."),
+                log);
 
         mappings.save(project, ProjectData::object);
         var reloaded = new MappingStore();
@@ -377,10 +368,9 @@ class MappingStoreTest {
         assertEquals(List.of(EAST, WEST), urls(kept));
         assertNull(mappings.find("fass.de"), "IDNA 2003 would have loaded it as fass.de, another host");
         assertNull(mappings.find("xn--fa-hia.de"), "Requests carry the host as xn--fa-hia.de, which is not its name");
-        assertEquals(List.of("Kept the domain mapping faß.de, but no request can match it: The host Faß.DE holds ß (U+00DF). "
-                + "Browsers keep it in the xn-- form they send the host in, but the extension converts a host by IDNA 2003, "
-                + "which changes or drops it, so its mapping would not match the host's requests. Add the host's xn-- form "
-                + "instead, as Proxy history shows it. Remove Domain in Domain Mappings removes it."), log);
+        assertEquals(List.of("Kept the domain mapping faß.de, but no request can match it: "
+                + HostRefusals.keptByBrowsersChangedByIdna2003("Faß.DE", "ß (U+00DF)") + " Remove Domain in Domain Mappings "
+                + "removes it."), log);
 
         mappings.save(project, ProjectData::object);
         var reloaded = new MappingStore();

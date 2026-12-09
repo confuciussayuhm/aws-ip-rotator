@@ -44,7 +44,7 @@ class MappingGatewayListTest {
         assertEquals(List.of(EAST), urls(list.rows()));
         var refusal = assertThrows(IllegalArgumentException.class,
                 () -> list.add("😀.example", new GatewayConfig(WEST, "eu-west-1"), null));
-        assertTrue(refusal.getMessage().startsWith("The host 😀.example holds 😀 (U+1F600), which the extension cannot convert to the xn-- form"), refusal.getMessage());
+        assertEquals(HostRefusals.newerThanUnicode32("😀.example", "😀 (U+1F600)"), refusal.getMessage());
         assertEquals(List.of(EAST), urls(list.rows()));
     }
 
