@@ -1,8 +1,10 @@
 package burp;
 
 import burp.api.montoya.persistence.PersistedObject;
+import java.net.IDN;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -56,9 +58,30 @@ final class MappingStore {
         listeners.forEach(Runnable::run);
     }
 
-    /** The name a host's mapping is kept under. */
+    /**
+     * The name a host's mapping is kept under: the host in lower case. A host in another script, such as bücher.example,
+     * is first written in its xn-- form (IDNA ToASCII), xn--bcher-kva.example, the form a request carries it in. An
+     * ASCII host is only lower-cased.
+     *
+     * @throws IllegalArgumentException when IDNA cannot convert a host in another script, saying why
+     */
     static String name(String host) {
-        return host.toLowerCase(Locale.ROOT);
+        return (isAscii(host) ? host : toAscii(host)).toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isAscii(String host) {
+        return host.chars().allMatch(c -> c < 0x80);
+    }
+
+    private static String toAscii(String host) {
+        try {
+            return IDN.toASCII(host);
+        } catch (IllegalArgumentException e) {
+            // IDN wraps the ParseException that says why; its own message would start with that exception's class.
+            String reason = e.getCause() instanceof ParseException cause ? cause.getMessage() : e.getMessage();
+            throw new IllegalArgumentException("The host " + host + " cannot be converted to its xn-- form, the form "
+                    + "requests carry it in: " + reason + ".", e);
+        }
     }
 
     /** The host's mapping, or null when there is none. */

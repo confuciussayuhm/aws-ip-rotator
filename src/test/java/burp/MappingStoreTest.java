@@ -122,6 +122,16 @@ class MappingStoreTest {
         assertEquals(List.of("other.example"), names());
     }
 
+    @Test void aHostInAnotherScriptHasOneMappingUnderItsXnFormWhichItsRequestsFind() {
+        DomainConfig mapping = mappings.ensure("bücher.example");
+
+        assertEquals("xn--bcher-kva.example", mapping.getDomain());
+        assertSame(mapping, mappings.find("xn--bcher-kva.example"), "A request carries the host in its xn-- form");
+        assertSame(mapping, mappings.find("BÜCHER.example"));
+        assertSame(mapping, mappings.ensure("XN--BCHER-KVA.EXAMPLE"));
+        assertEquals(List.of("xn--bcher-kva.example"), names());
+    }
+
     @Test void aWeightEditChangesOnlyThatGatewaysWeightAndKeepsItWhereItIs() {
         mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
         mappings.addGateway("api.example.com", new GatewayConfig(WEST, "eu-west-1", 30));
