@@ -2,8 +2,9 @@ package burp;
 
 /**
  * The refusals of a host the extension cannot name as browsers do, as the operator reads them in Add Domain, Add Gateway
- * and the warning on a kept mapping: written out once here, so each test that pins one says only the host and how the
- * refusal names its character.
+ * and the warning on a kept mapping: written out once here, so each test that pins one says only the host and what the
+ * refusal names: the character it refuses the host for, as the refusal names it, or the label IDNA's reason names, or,
+ * for a reason with no refusal of its own here, IDNA's reason.
  */
 final class HostRefusals {
     private HostRefusals() {}
@@ -23,8 +24,8 @@ final class HostRefusals {
     }
 
     /**
-     * The refusal of host that IDNA cannot convert, giving IDNA's own reason, such as "An unassigned code point was found
-     * in the input" and the label it names, and no request for an xn-- form.
+     * The refusal of host that IDNA cannot convert, giving IDNA's own reason, such as "The label in the input is too
+     * long", and no request for an xn-- form.
      */
     static String idnaCannotConvert(String host, String reason) {
         return "The host " + host + " cannot be converted to its xn-- form, the form requests carry it in: " + reason + ".";

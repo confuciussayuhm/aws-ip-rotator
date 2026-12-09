@@ -33,8 +33,9 @@ final class HostName {
      * so it has no xn-- form to ask for. A letter assigned in a later Unicode version than Java's, such as U+2EBF0 from
      * Unicode 15.1, counts as unassigned too.
      *
-     * @throws IllegalArgumentException when the host holds one of those four characters, or IDNA cannot convert a host
-     *     in another script, saying why
+     * @throws IllegalArgumentException when the host holds one of those four characters or a letter IDNA 2003 does not
+     *     know, naming it and asking for the host's xn-- form, or when IDNA cannot convert the host for another reason,
+     *     such as a code point Java's Unicode has not assigned, giving IDNA's reason with any label it names set apart
      */
     static String name(String host) {
         return (isAscii(host) ? host : toAscii(host)).toLowerCase(Locale.ROOT);
