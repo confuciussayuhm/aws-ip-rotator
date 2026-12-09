@@ -10,19 +10,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * An AWS account of rotator-shaped REST APIs (a /{proxy+} resource with an HTTP_PROXY integration), for inventory and
  * creation tests. Per region, the APIs AWS lists, in the order they were added and a page of the requested size at a
- * time; per API, its backend and its stages.
+ * time; per API, its backend and its stages. A region's listings or creations can be held, so a creation job stays
+ * CHECKING or CREATING there until the test releases it.
  */
 final class RotatorAccount {
     private final Map<String, List<RestApi>> apis = new ConcurrentHashMap<>();
     private final Map<String, String> backends = new ConcurrentHashMap<>();
     private final Map<String, List<String>> stages = new ConcurrentHashMap<>();
     private final Set<String> unlistable = ConcurrentHashMap.newKeySet();
+    private final Map<String, Hold> listingHolds = new ConcurrentHashMap<>();
+    private final Map<String, Hold> creationHolds = new ConcurrentHashMap<>();
     /** The API IDs whose backend was read. */
     final Set<String> inspected = ConcurrentHashMap.newKeySet();
     /** The API IDs whose stages were read, in order. */
@@ -45,6 +50,51 @@ final class RotatorAccount {
         unlistable.add(region);
     }
 
+    /** Listing the region's APIs waits from now on until the hold is released, so a creation there stays CHECKING. */
+    Hold holdListings(String region) {
+        return listingHolds.computeIfAbsent(region, r -> new Hold());
+    }
+
+    /** Creating a gateway in the region waits from now on until the hold is released, so a creation there stays CREATING. */
+    Hold holdCreations(String region) {
+        return creationHolds.computeIfAbsent(region, r -> new Hold());
+    }
+
+    /** Creates a gateway as creator does, once the region's creations are not held. */
+    GatewayCreation.Creator creator(GatewayCreation.Creator creator) {
+        return (target, region, stageName) -> {
+            Hold hold = creationHolds.get(region);
+            if (hold != null) hold.pass();
+            return creator.create(target, region, stageName);
+        };
+    }
+
+    /** A step held in one region: each call that reaches it waits there until the hold is released. */
+    static final class Hold {
+        private final CountDownLatch reached = new CountDownLatch(1);
+        private final CountDownLatch released = new CountDownLatch(1);
+
+        /** Whether a call reached the held step within ten seconds. */
+        boolean awaitReached() throws InterruptedException {
+            return reached.await(10, TimeUnit.SECONDS);
+        }
+
+        /** Lets the calls waiting at the step, and every later one, go on. */
+        void release() {
+            released.countDown();
+        }
+
+        private void pass() {
+            reached.countDown();
+            try {
+                if (!released.await(30, TimeUnit.SECONDS)) throw new IllegalStateException("The hold was never released.");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+
     /** An inventory of this account; it never reads V2 APIs. */
     GatewayInventory inventory() {
         return inventory((api, targetUrl) -> {});
@@ -59,6 +109,8 @@ final class RotatorAccount {
         private final String region;
         Client(String region) { this.region = region; }
         public GetRestApisResponse getRestApis(GetRestApisRequest req) {
+            Hold hold = listingHolds.get(region);
+            if (hold != null) hold.pass();
             if (unlistable.contains(region)) throw TooManyRequestsException.builder().statusCode(429).message("Too Many Requests").build();
             List<RestApi> all = List.copyOf(apis.getOrDefault(region, List.of()));
             int at = req.position() == null ? 0 : Integer.parseInt(req.position());
