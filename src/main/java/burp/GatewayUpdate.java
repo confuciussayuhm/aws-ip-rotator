@@ -1,5 +1,8 @@
 package burp;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.ConnectionType;
@@ -13,7 +16,9 @@ import software.amazon.awssdk.services.apigateway.model.Resource;
 import software.amazon.awssdk.services.apigateway.model.Stage;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
@@ -45,8 +50,40 @@ final class GatewayUpdate {
         Result(boolean updated, Target previousTarget, String message) { this(updated, previousTarget, false, message); }
     }
 
-    /** The method request header a caller sets to give the target an X-Forwarded-For header, as the created root has. */
-    private static final String FORWARDED_FOR = "method.request.header.X-My-X-Forwarded-For";
+    /**
+     * The ANY method on / of a gateway the rotator creates for a target, read from the template it imports, so that the
+     * method Update Gateway adds to an older root is the one a created root has: the method request parameters it
+     * declares, each with whether it is required, and its integration's type, HTTP method, URI, passthrough behaviour
+     * and request parameter mappings, such as the one handing the target the X-Forwarded-For header a caller sets.
+     */
+    private record CreatedRoot(Map<String, Boolean> parameters, IntegrationType type, String httpMethod, String uri,
+                               String passthroughBehavior, Map<String, String> mappings) {
+        static CreatedRoot of(Target target) {
+            JsonObject method = JsonParser.parseString(AwsIpRotatorManager.getSwaggerTemplate(target)).getAsJsonObject()
+                    .getAsJsonObject("paths").getAsJsonObject("/").getAsJsonObject("x-amazon-apigateway-any-method");
+            Map<String, Boolean> parameters = new LinkedHashMap<>();
+            for (JsonElement element : method.getAsJsonArray("parameters")) {
+                JsonObject parameter = element.getAsJsonObject();
+                // Swagger's "in" names where the parameter is as API Gateway does, but for the query string.
+                String in = parameter.get("in").getAsString();
+                parameters.put("method.request." + ("query".equals(in) ? "querystring" : in) + "."
+                        + parameter.get("name").getAsString(), parameter.get("required").getAsBoolean());
+            }
+            JsonObject integration = method.getAsJsonObject("x-amazon-apigateway-integration");
+            Map<String, String> mappings = new LinkedHashMap<>();
+            for (var mapping : integration.getAsJsonObject("requestParameters").entrySet()) {
+                mappings.put(mapping.getKey(), mapping.getValue().getAsString());
+            }
+            // The template writes the type and the passthrough behaviour in lower case, the API takes them in upper case.
+            return new CreatedRoot(parameters, IntegrationType.fromValue(upperCase(integration, "type")),
+                    integration.get("httpMethod").getAsString(), integration.get("uri").getAsString(),
+                    upperCase(integration, "passthroughBehavior"), mappings);
+        }
+
+        private static String upperCase(JsonObject integration, String field) {
+            return integration.get(field).getAsString().toUpperCase(Locale.ROOT);
+        }
+    }
 
     /** One HTTP proxy integration to repoint: its resource and method, the URI it has, and the one it gets. */
     private record ProxyIntegration(String resourceId, String path, String method, String previousUri, String newUri) {
@@ -189,17 +226,14 @@ final class GatewayUpdate {
             return proxy ? integration.uri() : null;
         }
 
-        /**
-         * Gives the root an ANY method that is an HTTP proxy to target's root, which hands the target the X-Forwarded-For
-         * header a caller sets, as a created root does.
-         */
+        /** Gives the root the ANY method a gateway created for target has on its root: an HTTP proxy to target's root. */
         private void addRootAny(Target target) {
+            CreatedRoot created = CreatedRoot.of(target);
             client.putMethod(b -> b.restApiId(id).resourceId(root).httpMethod("ANY").authorizationType("NONE")
-                    .apiKeyRequired(false).requestParameters(Map.of(FORWARDED_FOR, false)));
-            client.putIntegration(b -> b.restApiId(id).resourceId(root).httpMethod("ANY").type(IntegrationType.HTTP_PROXY)
-                    .integrationHttpMethod("ANY").uri(target.url() + "/").connectionType(ConnectionType.INTERNET)
-                    .passthroughBehavior("WHEN_NO_MATCH")
-                    .requestParameters(Map.of("integration.request.header.X-Forwarded-For", FORWARDED_FOR)));
+                    .apiKeyRequired(false).requestParameters(created.parameters()));
+            client.putIntegration(b -> b.restApiId(id).resourceId(root).httpMethod("ANY").type(created.type())
+                    .integrationHttpMethod(created.httpMethod()).uri(created.uri()).connectionType(ConnectionType.INTERNET)
+                    .passthroughBehavior(created.passthroughBehavior()).requestParameters(created.mappings()));
         }
 
         private void repoint(ProxyIntegration integration, String uri) {

@@ -40,6 +40,9 @@ final class FakeRestApi implements ApiGatewayClient {
      * "deleteMethod / ANY", "createDeployment", "createDeployment stage" or "updateStage stage id".
      */
     final List<String> changes = new ArrayList<>();
+    /** The last put-method and put-integration requests, or null before the first. */
+    PutMethodRequest methodPut;
+    PutIntegrationRequest integrationPut;
     int closed;
 
     /**
@@ -169,6 +172,7 @@ final class FakeRestApi implements ApiGatewayClient {
         }
         if (!"NONE".equals(request.authorizationType())) throw new AssertionError("Unexpected authorization " + request);
         change("putMethod " + PATHS.get(request.resourceId()) + " " + request.httpMethod());
+        methodPut = request;
         byMethod.put(request.httpMethod(), null);
         declared.put(request.resourceId() + " " + request.httpMethod(), Set.copyOf(request.requestParameters().keySet()));
         return PutMethodResponse.builder().httpMethod(request.httpMethod()).build();
@@ -191,6 +195,7 @@ final class FakeRestApi implements ApiGatewayClient {
             throw new AssertionError("Unexpected integration " + request);
         }
         change("putIntegration " + PATHS.get(request.resourceId()) + " " + request.httpMethod() + " " + request.uri());
+        integrationPut = request;
         byMethod.put(request.httpMethod(), new MethodIntegration(request.type(), request.uri(), Map.copyOf(request.requestParameters())));
         return PutIntegrationResponse.builder().type(request.type()).uri(request.uri()).build();
     }

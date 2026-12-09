@@ -5,6 +5,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.model.IntegrationType;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
@@ -99,6 +100,25 @@ class GatewayUpdateTest {
             }
         }
         assertEquals("method.request.header.X-My-X-Forwarded-For", api.forwardedFor(FakeRestApi.ROOT, "ANY"));
+    }
+
+    /** The root ANY a created gateway has, as GatewayTemplateTest pins it in the template the rotator imports. */
+    @Test void theAnyMethodAddedOnTheRootIsTheOneACreatedGatewaysRootHas() {
+        var api = new FakeRestApi("abc123", "https://old.example", "v1");
+
+        updateFinding(api, Region.US_EAST_1).update(new GatewayCleanup.Resource("us-east-1", "abc123"), NEW);
+
+        var method = api.methodPut;
+        assertEquals("NONE", method.authorizationType());
+        assertFalse(method.apiKeyRequired());
+        assertEquals(Map.of("method.request.header.X-My-X-Forwarded-For", false), method.requestParameters());
+        var integration = api.integrationPut;
+        assertEquals(IntegrationType.HTTP_PROXY, integration.type());
+        assertEquals("ANY", integration.integrationHttpMethod());
+        assertEquals("https://new.example/", integration.uri());
+        assertEquals("WHEN_NO_MATCH", integration.passthroughBehavior());
+        assertEquals(Map.of("integration.request.header.X-Forwarded-For", "method.request.header.X-My-X-Forwarded-For"),
+                integration.requestParameters());
     }
 
     @Test void theResultAndItsMessageSayWhenAnyOnTheRootWasAdded() {
