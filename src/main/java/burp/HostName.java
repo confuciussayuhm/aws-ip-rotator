@@ -28,8 +28,10 @@ final class HostName {
      * the refusal asks for the host's xn-- form, which is ASCII and so is only lower-cased. IDNA 2003 knows only the
      * characters of Unicode 3.2 too, so it refuses a host holding a letter assigned since, such as U+0D7A, that browsers
      * convert; that refusal names the character and asks for the xn-- form the same way. A host that also holds a code
-     * point no Unicode version has assigned gets neither refusal: browsers refuse it too, so it has no xn-- form to ask
-     * for, and it is refused with IDNA's own reason.
+     * point the Unicode version Java knows (15.0 on Java 21) has not assigned, such as U+0378, gets neither refusal and
+     * is refused with IDNA's own reason: browsers refuse a host holding a code point no Unicode version has assigned,
+     * so it has no xn-- form to ask for. A letter assigned in a later Unicode version than Java's, such as U+2EBF0 from
+     * Unicode 15.1, counts as unassigned too.
      *
      * @throws IllegalArgumentException when the host holds one of those four characters, or IDNA cannot convert a host
      *     in another script, saying why
@@ -57,7 +59,7 @@ final class HostName {
     private static final String XN_FORM_HINT = "Add the host's xn-- form instead, as Proxy history shows it.";
 
     private static String toAscii(String host) {
-        // A host holding a code point still unassigned gets neither request for its xn-- form; name says why.
+        // A host holding a code point Java's Unicode has not assigned gets no request for its xn-- form; name says why.
         boolean allAssigned = host.codePoints().allMatch(Character::isDefined);
         if (allAssigned) {
             refuseIfHolding(host, DEVIATIONS::contains, ". Browsers keep it in the xn-- form they send the host in, but "
