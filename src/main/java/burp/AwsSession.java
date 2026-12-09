@@ -154,6 +154,16 @@ final class AwsSession {
     }
 
     /**
+     * What became of started, the connection a gateway job began with: still the extension's, replaced, or closed as
+     * the extension unloaded. Test Connection to AWS replaces it as the test starts, as the tab stops using it then, and
+     * a job on the connection the test makes is current only once the tab has that connection.
+     */
+    synchronized JobConnection check(AwsIpRotatorManager started) {
+        if (closed) return JobConnection.UNLOADED;
+        return started != null && started == inUse && !testing ? JobConnection.CURRENT : JobConnection.REPLACED;
+    }
+
+    /**
      * On unload: the connection in use is closed, and one the project's saved login or a test is still making is closed
      * when it arrives, not used.
      */

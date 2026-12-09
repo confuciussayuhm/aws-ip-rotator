@@ -373,6 +373,56 @@ class AwsSessionTest {
         assertEquals(List.of(), errors);
     }
 
+    @Test void aGatewayJobStartedOnTheConnectionInUseStaysCurrentUntilTestConnectionStartsAndThenIsReplaced() {
+        AwsIpRotatorManager first = closeable();
+        AwsIpRotatorManager second = closeable();
+        AwsSession session = session(login -> login.region().equals("eu-west-2") ? first : second);
+        session.startTest(AwsLogin.profile("assessment", "eu-west-2"), tab);
+        run(background);
+        run(ui);
+        assertEquals(JobConnection.CURRENT, session.check(first));
+
+        session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
+        assertEquals(JobConnection.REPLACED, session.check(first), "The tab stops using a connection as its test starts");
+        run(background);
+        assertEquals(JobConnection.REPLACED, session.check(second), "No job runs on the tested one before the tab has it");
+        run(ui);
+
+        assertEquals(JobConnection.REPLACED, session.check(first));
+        assertEquals(JobConnection.CURRENT, session.check(second));
+    }
+
+    @Test void aGatewayJobsConnectionIsReplacedByATestConnectionThatFailsToo() {
+        AwsIpRotatorManager first = closeable();
+        AwsSession session = session(login -> {
+            if (login.region().equals("eu-west-2")) return first;
+            throw new IllegalStateException("The config profile (typo) could not be found");
+        });
+        session.startTest(AwsLogin.profile("assessment", "eu-west-2"), tab);
+        run(background);
+        run(ui);
+
+        session.startTest(AwsLogin.profile("typo", "us-east-1"), tab);
+        run(background);
+        run(ui);
+
+        assertEquals(JobConnection.REPLACED, session.check(first));
+    }
+
+    @Test void aGatewayJobOnTheSavedLoginsConnectionIsCurrentUntilTheExtensionUnloads() {
+        settings.saveLogin(AwsLogin.defaultCredentials("eu-west-2"));
+        AwsIpRotatorManager automatic = closeable();
+        AwsSession session = session(login -> automatic);
+        session.reopen(this::use);
+        run(background);
+        run(ui);
+        assertEquals(JobConnection.CURRENT, session.check(automatic));
+
+        session.close();
+
+        assertEquals(JobConnection.UNLOADED, session.check(automatic));
+    }
+
     private final List<AwsIpRotatorManager> closed = new ArrayList<>();
 
     private AwsIpRotatorManager closeable() {
