@@ -2,8 +2,8 @@ package burp;
 
 import java.util.List;
 import java.util.function.BiConsumer;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Refresh List in the AWS Gateways table, as each region's listing arrives: adds the region's gateways to the table and
@@ -13,25 +13,25 @@ import java.util.function.Consumer;
  * thread.
  */
 final class GatewayTableRefresh {
-    private final BooleanSupplier current;
+    private final Supplier<JobConnection> connection;
     private final Consumer<AwsIpRotatorManager.AwsIpRotatorGateway> row;
     private final BiConsumer<GatewayCleanup.Resource, String> targetRead;
     private boolean stopped;
 
     /**
-     * current says whether the refresh's connection is still the extension's; row adds a gateway to the table;
+     * connection says what became of the connection the refresh lists through; row adds a gateway to the table;
      * targetRead hands the mappings a gateway's target.
      */
-    GatewayTableRefresh(BooleanSupplier current, Consumer<AwsIpRotatorManager.AwsIpRotatorGateway> row,
+    GatewayTableRefresh(Supplier<JobConnection> connection, Consumer<AwsIpRotatorManager.AwsIpRotatorGateway> row,
                         BiConsumer<GatewayCleanup.Resource, String> targetRead) {
-        this.current = current;
+        this.connection = connection;
         this.row = row;
         this.targetRead = targetRead;
     }
 
     /** One region's gateways, as its listing gave them. */
     void listed(List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways) {
-        if (stopped || !current.getAsBoolean()) {
+        if (stopped || !connection.get().fillsTable()) {
             stopped = true;
             return;
         }

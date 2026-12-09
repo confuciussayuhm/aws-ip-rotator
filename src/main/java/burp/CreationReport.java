@@ -4,12 +4,13 @@ import java.util.List;
 
 /**
  * The end of Create Gateway in the AWS Gateways tab: the gateways it created, the regions where creation failed, each
- * as "region: cause", and the note on a dropped target path, or null. A run whose connection Test Connection to AWS
- * replaced while it ran still reports every gateway and every failure, but adds none of its gateways to the AWS Gateways
- * table, which lists the new connection's gateways from then on.
+ * as "region: cause", the note on a dropped target path, or null, and what became of the connection it created them
+ * through. A run whose connection Test Connection to AWS replaced while it ran still reports every gateway and every
+ * failure, but adds none of its gateways to the AWS Gateways table, which lists the new connection's gateways from then
+ * on.
  */
 record CreationReport(List<AwsIpRotatorManager.AwsIpRotatorGateway> created, List<String> failures, String dropped,
-                      boolean connectionReplaced) {
+                      JobConnection connection) {
     static final String LEFT_OUT = "Test Connection to AWS replaced the connection these gateways were created through, "
             + "so they were not added to the AWS Gateways table. Refresh List shows them once a connection reaches that "
             + "account again.";
@@ -21,7 +22,7 @@ record CreationReport(List<AwsIpRotatorManager.AwsIpRotatorGateway> created, Lis
 
     /** The gateways to add to the AWS Gateways table: none when the connection they were created through was replaced. */
     List<AwsIpRotatorManager.AwsIpRotatorGateway> rows() {
-        return connectionReplaced ? List.of() : created;
+        return connection.fillsTable() ? created : List.of();
     }
 
     boolean failed() {
@@ -50,6 +51,6 @@ record CreationReport(List<AwsIpRotatorManager.AwsIpRotatorGateway> created, Lis
     }
 
     private boolean leftOut() {
-        return connectionReplaced && !created.isEmpty();
+        return !connection.fillsTable() && !created.isEmpty();
     }
 }

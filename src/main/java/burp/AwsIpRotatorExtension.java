@@ -1195,7 +1195,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Each region's results are streamed into the table as soon as that region returns, so the UI never blocks on
         // all regions; they stop once Test Connection replaces the connection, as the table then follows the new one.
-        var refresh = new GatewayTableRefresh(() -> !unloaded && awsManager == manager,
+        var refresh = new GatewayTableRefresh(() -> session.check(manager),
                 gateway -> gatewaysTableModel.addRow(new Object[]{
                     gateway.apiId,
                     gateway.name,
@@ -1349,15 +1349,16 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                 @Override
                 protected void done() {
-                    if (unloaded) return;
+                    // The table lists the extension's connection; gateways made through a replaced one stay out of it.
+                    JobConnection connection = session.check(manager);
+                    if (!connection.reports()) return;
                     try {
                         Map<String, Object> result = get();
                         @SuppressWarnings("unchecked")
                         List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = (List<AwsIpRotatorManager.AwsIpRotatorGateway>) result.get("success");
                         @SuppressWarnings("unchecked")
                         List<String> failures = (List<String>) result.get("failures");
-                        // The table lists the extension's connection; gateways made through a replaced one stay out of it.
-                        var report = new CreationReport(successGateways, failures, dropped, awsManager != manager);
+                        var report = new CreationReport(successGateways, failures, dropped, connection);
 
                         for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : report.rows()) {
                             gatewaysTableModel.addRow(new Object[]{

@@ -15,10 +15,10 @@ class GatewayTableRefreshTest {
     private static final AwsIpRotatorManager.AwsIpRotatorGateway EAST = gateway("abc123defg", "us-east-1");
     private static final AwsIpRotatorManager.AwsIpRotatorGateway WEST = gateway("xyz789hijk", "eu-west-1");
 
-    private boolean current = true;
+    private JobConnection connection = JobConnection.CURRENT;
     private final List<String> rows = new ArrayList<>();
     private final List<String> targetsRead = new ArrayList<>();
-    private final GatewayTableRefresh refresh = new GatewayTableRefresh(() -> current,
+    private final GatewayTableRefresh refresh = new GatewayTableRefresh(() -> connection,
             g -> rows.add(g.region + " " + g.apiId),
             (api, target) -> targetsRead.add(api.region() + " " + api.id() + " " + target));
 
@@ -34,7 +34,7 @@ class GatewayTableRefreshTest {
 
     @Test void aRegionListedAfterTheConnectionWasReplacedAddsNoRowAndReadsNoTarget() {
         refresh.listed(List.of(EAST));
-        current = false;
+        connection = JobConnection.REPLACED;
         refresh.listed(List.of(WEST));
 
         assertEquals(List.of("us-east-1 abc123defg"), rows);
@@ -42,6 +42,14 @@ class GatewayTableRefreshTest {
         String line = refresh.finished(2);
         assertTrue(line.contains("stopped filling the AWS Gateways table")
                 && line.contains("Test Connection to AWS replaced"), line);
+    }
+
+    @Test void aRegionListedAfterTheExtensionUnloadedAddsNoRowAndReadsNoTarget() {
+        connection = JobConnection.UNLOADED;
+        refresh.listed(List.of(EAST));
+
+        assertEquals(List.of(), rows);
+        assertEquals(List.of(), targetsRead);
     }
 
     private static AwsIpRotatorManager.AwsIpRotatorGateway gateway(String id, String region) {

@@ -16,7 +16,7 @@ class CreationReportTest {
     private static final List<String> FAILED = List.of("ap-south-1: Rate exceeded");
 
     @Test void aRunOnTheCurrentConnectionAddsEveryGatewayItCreatedToTheTable() {
-        var report = new CreationReport(List.of(EAST, WEST), FAILED, null, false);
+        var report = new CreationReport(List.of(EAST, WEST), FAILED, null, JobConnection.CURRENT);
 
         assertEquals(List.of(EAST, WEST), report.rows());
         assertEquals("Gateway creation complete:\n\n✓ us-east-1: abc123defg\n✓ eu-west-1: xyz789hijk\n"
@@ -25,7 +25,7 @@ class CreationReportTest {
     }
 
     @Test void aRunWhoseConnectionWasReplacedReportsEveryGatewayAndFailureButAddsNoRow() {
-        var report = new CreationReport(List.of(EAST, WEST), FAILED, null, true);
+        var report = new CreationReport(List.of(EAST, WEST), FAILED, null, JobConnection.REPLACED);
 
         assertEquals(List.of(), report.rows());
         String summary = report.summary();
@@ -39,7 +39,7 @@ class CreationReportTest {
     }
 
     @Test void aReplacedConnectionThatCreatedNothingHasNoGatewaysToExplain() {
-        var report = new CreationReport(List.of(), FAILED, null, true);
+        var report = new CreationReport(List.of(), FAILED, null, JobConnection.REPLACED);
 
         assertFalse(report.summary().contains(CreationReport.LEFT_OUT), report.summary());
         assertTrue(report.summary().contains("✗ ap-south-1: Rate exceeded"), report.summary());
@@ -48,11 +48,11 @@ class CreationReportTest {
     @Test void aDroppedTargetPathIsNotedLast() {
         String dropped = "Dropped the path /api. These gateways are for https://target.example.";
 
-        var report = new CreationReport(List.of(EAST), List.of(), dropped, true);
+        var report = new CreationReport(List.of(EAST), List.of(), dropped, JobConnection.REPLACED);
 
         assertTrue(report.summary().endsWith(CreationReport.LEFT_OUT + "\n\n" + dropped), report.summary());
         assertEquals("Success", report.title());
-        assertEquals("Partial Success", new CreationReport(List.of(EAST), FAILED, dropped, false).title());
+        assertEquals("Partial Success", new CreationReport(List.of(EAST), FAILED, dropped, JobConnection.CURRENT).title());
     }
 
     private static AwsIpRotatorManager.AwsIpRotatorGateway gateway(String id, String region) {
