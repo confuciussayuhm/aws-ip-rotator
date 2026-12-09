@@ -169,10 +169,21 @@ class MappingStoreTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(emoji));
 
-        assertEquals("The host " + emoji + " cannot be converted to its xn-- form, the form requests carry it in: "
-                + "An unassigned code point was found in the input 😀.", e.getMessage());
+        assertEquals("The host " + emoji + " holds 😀 (U+1F600), which the extension cannot convert to the xn-- form "
+                + "requests carry the host in: it converts a host by IDNA 2003, which knows only the characters of Unicode "
+                + "3.2. Add the host's xn-- form instead, as Proxy history shows it.", e.getMessage());
         assertEquals(List.of(), names());
         assertNull(mappings.find(emoji), "A host with no xn-- form has no mapping to find");
+    }
+
+    @Test void addDomainRefusesAHostIdnaRefusesForAnotherReasonThanAnUnknownCharacterGivingIdnasReason() {
+        String host = "b" + "ü".repeat(62) + "cher.example"; // a label whose xn-- form is longer than DNS allows
+
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals("The host " + host + " cannot be converted to its xn-- form, the form requests carry it in: "
+                + "The label in the input is too long.", e.getMessage());
+        assertEquals(List.of(), names());
     }
 
     @Test void addDomainRefusesAHostWithSharpSNamingItAndAskingForTheXnFormProxyHistoryShowsAndMakesNoMapping() {
@@ -202,6 +213,17 @@ class MappingStoreTest {
         assertEquals("The host " + host + " holds " + named + ". Browsers keep it in the xn-- form they send the host in, "
                 + "but the extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not "
                 + "match the host's requests. Add the host's xn-- form instead, as Proxy history shows it.", e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
+    @Test void addDomainRefusesAHostWithALetterNewerThanUnicode32NamingItAndAskingForTheXnFormProxyHistoryShows() {
+        String host = "ൺൻ.example"; // two Malayalam chillu letters, from Unicode 5.1, which browsers convert
+
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals("The host " + host + " holds ൺ (U+0D7A), which the extension cannot convert to the xn-- form "
+                + "requests carry the host in: it converts a host by IDNA 2003, which knows only the characters of Unicode "
+                + "3.2. Add the host's xn-- form instead, as Proxy history shows it.", e.getMessage());
         assertEquals(List.of(), names());
     }
 
@@ -302,9 +324,10 @@ class MappingStoreTest {
         DomainConfig kept = mappings.find("😀.example");
         assertEquals(List.of(EAST, WEST), urls(kept));
         assertFalse(kept.isEnabled());
-        assertEquals(List.of("Kept the domain mapping 😀.example, but no request can match it: The host 😀.Example cannot be "
-                + "converted to its xn-- form, the form requests carry it in: An unassigned code point was found in the input "
-                + "😀. Remove Domain in Domain Mappings removes it."), log);
+        assertEquals(List.of("Kept the domain mapping 😀.example, but no request can match it: The host 😀.Example holds 😀 "
+                + "(U+1F600), which the extension cannot convert to the xn-- form requests carry the host in: it converts a "
+                + "host by IDNA 2003, which knows only the characters of Unicode 3.2. Add the host's xn-- form instead, as "
+                + "Proxy history shows it. Remove Domain in Domain Mappings removes it."), log);
 
         mappings.save(project, ProjectData::object);
         var reloaded = new MappingStore();

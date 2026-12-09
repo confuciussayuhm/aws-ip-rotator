@@ -72,7 +72,9 @@ final class MappingStore {
      * Java converts by IDNA 2003, while browsers convert by UTS #46, which keeps four characters IDNA 2003 changes or
      * drops: ß, ς, the zero-width non-joiner and the zero-width joiner. IDNA 2003 turns faß.de into fass.de, another
      * host, where a browser sends xn--fa-hia.de, so a host holding any of them is refused before it is converted, and
-     * the refusal asks for the host's xn-- form, which is ASCII and so is only lower-cased.
+     * the refusal asks for the host's xn-- form, which is ASCII and so is only lower-cased. IDNA 2003 knows only the
+     * characters of Unicode 3.2 too, so it refuses a host holding a letter assigned since, such as U+0D7A, that browsers
+     * convert; that refusal names the character and asks for the xn-- form the same way.
      *
      * @throws IllegalArgumentException when the host holds one of those four characters, or IDNA cannot convert a host
      *     in another script, saying why
@@ -107,10 +109,34 @@ final class MappingStore {
         try {
             return IDN.toASCII(host);
         } catch (IllegalArgumentException e) {
+            host.codePoints().filter(MappingStore::unknownToIdna2003).findFirst().ifPresent(c -> {
+                throw new IllegalArgumentException("The host " + host + " holds " + Character.toString(c)
+                        + String.format(" (U+%04X)", c) + ", which the extension cannot convert to the xn-- form requests "
+                        + "carry the host in: it converts a host by IDNA 2003, which knows only the characters of Unicode "
+                        + "3.2. " + XN_FORM_HINT, e);
+            });
             // IDN wraps the ParseException that says why; its own message would start with that exception's class.
             String reason = e.getCause() instanceof ParseException cause ? cause.getMessage() : e.getMessage();
             throw new IllegalArgumentException("The host " + host + " cannot be converted to its xn-- form, the form "
                     + "requests carry it in: " + reason + ".", e);
+        }
+    }
+
+    /**
+     * Whether c is a character Unicode 3.2 had not assigned, which is all IDNA 2003 knows: IDNA refuses it on its own,
+     * and takes it when told to allow unassigned characters.
+     */
+    private static boolean unknownToIdna2003(int c) {
+        String character = Character.toString(c);
+        return c >= 0x80 && !converts(character, 0) && converts(character, IDN.ALLOW_UNASSIGNED);
+    }
+
+    private static boolean converts(String text, int flags) {
+        try {
+            IDN.toASCII(text, flags);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
 
