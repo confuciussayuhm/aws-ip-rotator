@@ -109,7 +109,7 @@ final class GatewayUpdate {
         private final List<ProxyIntegration> changed = new ArrayList<>();
         private final List<Stage> deployed = new ArrayList<>();
         /** The root resource's id, and whether it lacks an ANY method; read with the integrations. */
-        private String root;
+        private String rootId;
         private boolean rootLacksAny;
         /** Whether the update has tried to add ANY on the root, so a failed step removes it. */
         private boolean addingRootAny;
@@ -201,7 +201,7 @@ final class GatewayUpdate {
                 var page = client.getResources(GetResourcesRequest.builder().restApiId(id).position(position).limit(500).build());
                 for (Resource resource : page.items()) {
                     if ("/".equals(resource.path())) {
-                        root = resource.id();
+                        rootId = resource.id();
                         rootLacksAny = !resource.resourceMethods().containsKey("ANY");
                         for (String method : resource.resourceMethods().keySet()) {
                             String uri = proxyUri(resource.id(), method);
@@ -229,9 +229,9 @@ final class GatewayUpdate {
         /** Gives the root the ANY method a gateway created for target has on its root: an HTTP proxy to target's root. */
         private void addRootAny(Target target) {
             CreatedRoot created = CreatedRoot.of(target);
-            client.putMethod(b -> b.restApiId(id).resourceId(root).httpMethod("ANY").authorizationType("NONE")
+            client.putMethod(b -> b.restApiId(id).resourceId(rootId).httpMethod("ANY").authorizationType("NONE")
                     .apiKeyRequired(false).requestParameters(created.parameters()));
-            client.putIntegration(b -> b.restApiId(id).resourceId(root).httpMethod("ANY").type(created.type())
+            client.putIntegration(b -> b.restApiId(id).resourceId(rootId).httpMethod("ANY").type(created.type())
                     .integrationHttpMethod(created.httpMethod()).uri(created.uri()).connectionType(ConnectionType.INTERNET)
                     .passthroughBehavior(created.passthroughBehavior()).requestParameters(created.mappings()));
         }
@@ -280,7 +280,7 @@ final class GatewayUpdate {
             }
             if (addingRootAny) {
                 try {
-                    client.deleteMethod(b -> b.restApiId(id).resourceId(root).httpMethod("ANY"));
+                    client.deleteMethod(b -> b.restApiId(id).resourceId(rootId).httpMethod("ANY"));
                 } catch (NotFoundException e) {
                     // AWS never added it
                 } catch (RuntimeException e) {
