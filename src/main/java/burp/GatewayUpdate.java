@@ -46,9 +46,7 @@ final class GatewayUpdate {
      * or AWS held a URL the target parser refuses; whether the update added ANY on / and kept it; and a sentence for the
      * user that says so and names the step that failed, if one did.
      */
-    record Result(boolean updated, Target previousTarget, boolean addedRootAny, String message) {
-        Result(boolean updated, Target previousTarget, String message) { this(updated, previousTarget, false, message); }
-    }
+    record Result(boolean updated, Target previousTarget, boolean addedRootAny, String message) {}
 
     /**
      * The ANY method on / of a gateway the rotator creates for a target, read from the template it imports, so that the
@@ -84,6 +82,9 @@ final class GatewayUpdate {
             return integration.get(field).getAsString().toUpperCase(Locale.ROOT);
         }
     }
+
+    /** The HTTP method that stands for every method: the one /{proxy+} has, and the one the update gives the root. */
+    private static final String ANY = "ANY";
 
     /** One HTTP proxy integration to repoint: its resource and method, the URI it has, and the one it gets. */
     private record ProxyIntegration(String resourceId, String path, String method, String previousUri, String newUri) {
@@ -130,18 +131,18 @@ final class GatewayUpdate {
             try {
                 previous = GatewayInventory.rotatorBackend(client, id);
                 if (previous == null) {
-                    return new Result(false, null, where + " has no rotator proxy integration on /{proxy+} to repoint. "
+                    return new Result(false, null, false, where + " has no rotator proxy integration on /{proxy+} to repoint. "
                             + "Nothing was changed.");
                 }
                 previousTarget = parsed(previous);
                 stages = client.getStages(GetStagesRequest.builder().restApiId(id).build()).item();
                 if (stages.isEmpty()) {
-                    return new Result(false, previousTarget, where + " has no stage to deploy, so no URL would serve "
+                    return new Result(false, previousTarget, false, where + " has no stage to deploy, so no URL would serve "
                             + target.url() + ". Nothing was changed.");
                 }
                 integrations = integrations(target);
             } catch (RuntimeException e) {
-                return new Result(false, null, "Update Gateway could not read " + where + ": " + e.getMessage()
+                return new Result(false, null, false, "Update Gateway could not read " + where + ": " + e.getMessage()
                         + ". Nothing was changed.");
             }
 
@@ -202,15 +203,15 @@ final class GatewayUpdate {
                 for (Resource resource : page.items()) {
                     if ("/".equals(resource.path())) {
                         rootId = resource.id();
-                        rootLacksAny = !resource.resourceMethods().containsKey("ANY");
+                        rootLacksAny = !resource.resourceMethods().containsKey(ANY);
                         for (String method : resource.resourceMethods().keySet()) {
                             String uri = proxyUri(resource.id(), method);
                             if (uri == null) continue;
                             integrations.add(new ProxyIntegration(resource.id(), "/", method, uri, target.url() + "/"));
                         }
                     } else if ("/{proxy+}".equals(resource.path())) {
-                        String uri = proxyUri(resource.id(), "ANY");
-                        integrations.add(new ProxyIntegration(resource.id(), "/{proxy+}", "ANY", uri, target.url() + "/{proxy}"));
+                        String uri = proxyUri(resource.id(), ANY);
+                        integrations.add(new ProxyIntegration(resource.id(), "/{proxy+}", ANY, uri, target.url() + "/{proxy}"));
                     }
                 }
                 position = page.position() == null || page.position().isEmpty() ? null : page.position();
@@ -229,9 +230,9 @@ final class GatewayUpdate {
         /** Gives the root the ANY method a gateway created for target has on its root: an HTTP proxy to target's root. */
         private void addRootAny(Target target) {
             CreatedRoot created = CreatedRoot.of(target);
-            client.putMethod(b -> b.restApiId(id).resourceId(rootId).httpMethod("ANY").authorizationType("NONE")
+            client.putMethod(b -> b.restApiId(id).resourceId(rootId).httpMethod(ANY).authorizationType("NONE")
                     .apiKeyRequired(false).requestParameters(created.parameters()));
-            client.putIntegration(b -> b.restApiId(id).resourceId(rootId).httpMethod("ANY").type(created.type())
+            client.putIntegration(b -> b.restApiId(id).resourceId(rootId).httpMethod(ANY).type(created.type())
                     .integrationHttpMethod(created.httpMethod()).uri(created.uri()).connectionType(ConnectionType.INTERNET)
                     .passthroughBehavior(created.passthroughBehavior()).requestParameters(created.mappings()));
         }
@@ -280,7 +281,7 @@ final class GatewayUpdate {
             }
             if (addingRootAny) {
                 try {
-                    client.deleteMethod(b -> b.restApiId(id).resourceId(rootId).httpMethod("ANY"));
+                    client.deleteMethod(b -> b.restApiId(id).resourceId(rootId).httpMethod(ANY));
                 } catch (NotFoundException e) {
                     // AWS never added it
                 } catch (RuntimeException e) {
@@ -295,7 +296,7 @@ final class GatewayUpdate {
                     ? "It was put back to " + previous + ", which its stages serve as before."
                     : "Putting it back to " + previous + " failed too, while " + restoreStep + ": " + restoreError
                             + ". Its stages may not serve the target the AWS Gateways table lists for it; run Update Gateway again.";
-            return new Result(false, previousTarget, message);
+            return new Result(false, previousTarget, false, message);
         }
     }
 }
