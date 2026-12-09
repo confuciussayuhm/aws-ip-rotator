@@ -26,9 +26,9 @@ final class HostName {
      * host, where a browser sends xn--fa-hia.de, so a host holding any of them is refused before it is converted, and
      * the refusal asks for the host's xn-- form, which is ASCII and so is only lower-cased. IDNA 2003 knows only the
      * characters of Unicode 3.2 too, so it refuses a host holding a letter assigned since, such as U+0D7A, that browsers
-     * convert; that refusal names the character and asks for the xn-- form the same way, unless the host also holds a
-     * code point no Unicode version has assigned, which browsers refuse too, so the host has no xn-- form to ask for:
-     * that host is refused with IDNA's own reason.
+     * convert; that refusal names the character and asks for the xn-- form the same way. A host that also holds a code
+     * point no Unicode version has assigned gets neither refusal: browsers refuse it too, so it has no xn-- form to ask
+     * for, and it is refused with IDNA's own reason.
      *
      * @throws IllegalArgumentException when the host holds one of those four characters, or IDNA cannot convert a host
      *     in another script, saying why
@@ -56,14 +56,18 @@ final class HostName {
     private static final String XN_FORM_HINT = "Add the host's xn-- form instead, as Proxy history shows it.";
 
     private static String toAscii(String host) {
-        refuseIfHolding(host, DEVIATIONS::contains, ". Browsers keep it in the xn-- form they send the host in, but the "
-                + "extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not match the "
-                + "host's requests.", null);
+        // Browsers refuse a host holding a code point still unassigned too, so it has no xn-- form to ask for: IDNA,
+        // which refuses it as well, gives the reason.
+        boolean allAssigned = host.codePoints().allMatch(Character::isDefined);
+        if (allAssigned) {
+            refuseIfHolding(host, DEVIATIONS::contains, ". Browsers keep it in the xn-- form they send the host in, but "
+                    + "the extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not "
+                    + "match the host's requests.", null);
+        }
         try {
             return IDN.toASCII(host);
         } catch (IllegalArgumentException e) {
-            // Browsers refuse a host holding a code point still unassigned too, so it has no xn-- form to ask for.
-            if (host.codePoints().allMatch(Character::isDefined)) {
+            if (allAssigned) {
                 refuseIfHolding(host, HostName::unknownToIdna2003, ", which the extension cannot convert to the xn-- "
                         + "form requests carry the host in: it converts a host by IDNA 2003, which knows only the "
                         + "characters of Unicode 3.2.", e);

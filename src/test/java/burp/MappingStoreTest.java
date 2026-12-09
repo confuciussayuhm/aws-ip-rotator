@@ -246,6 +246,22 @@ class MappingStoreTest {
         assertEquals(List.of(), names());
     }
 
+    /**
+     * A host holding U+0378, which no Unicode version has assigned, and a character browsers keep but IDNA 2003 changes,
+     * in either order: browsers refuse it for U+0378, so Proxy history has no xn-- form of it to add instead.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "fa\u00DF\u0378.de | fa\u00DF\u0378",
+            "\u0378fa\u00DF.de | \u0378fa\u00DF"})
+    void addDomainRefusesAHostWithACodePointStillUnassignedAndSharpSGivingIdnasReasonAndNoXnFormHint(String host, String label) {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals(HostRefusals.idnaCannotConvert(host, "An unassigned code point was found in the input " + label),
+                e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
     @Test void addDomainGivenTheXnFormBrowsersSendForAHostWithSharpSMakesThatMappingWhichItsRequestsFind() {
         var addition = mappings.add("XN--FA-HIA.de");
 
