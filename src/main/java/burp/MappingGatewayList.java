@@ -44,7 +44,7 @@ final class MappingGatewayList {
      * @throws IllegalArgumentException the store's refusal, saying why; nothing changes
      */
     Addition add(String host, GatewayConfig gateway, Target target) {
-        String name = MappingStore.name(host);
+        String name = HostName.name(host);
         if (!mappings.addGateway(host, gateway, target)) {
             return new Addition(false, "The mapping " + name + " already holds the gateway " + gateway.getGatewayUrl()
                     + ", so it was not added again.");
