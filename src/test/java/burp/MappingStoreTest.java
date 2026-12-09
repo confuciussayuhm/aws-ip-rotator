@@ -201,8 +201,8 @@ class MappingStoreTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "ας.example | ς (U+03C2)",
-            "نامه‌ای.example | a zero-width non-joiner (U+200C)",
-            "क्‍ष.example | a zero-width joiner (U+200D)"})
+            "نامه\u200Cای.example | a zero-width non-joiner (U+200C)",
+            "क्\u200Dष.example | a zero-width joiner (U+200D)"})
     void addDomainRefusesAHostWithAnotherCharacterBrowsersKeepButIdna2003ChangesOrDropsNamingIt(String host, String named) {
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
@@ -220,12 +220,12 @@ class MappingStoreTest {
     }
 
     @Test void addDomainRefusesAHostWithACodePointStillUnassignedGivingIdnasReasonAndNoXnFormHint() {
-        String host = "͸.example"; // unassigned in every Unicode version, so browsers refuse the host too
+        String host = "\u0378.example"; // unassigned in every Unicode version, so browsers refuse the host too
 
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
-        assertEquals("The host ͸.example cannot be converted to its xn-- form, the form requests carry it in: "
-                + "An unassigned code point was found in the input ͸.", e.getMessage());
+        assertEquals("The host \u0378.example cannot be converted to its xn-- form, the form requests carry it in: "
+                + "An unassigned code point was found in the input \u0378.", e.getMessage());
         assertEquals(List.of(), names());
     }
 
