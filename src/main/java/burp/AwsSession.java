@@ -45,9 +45,11 @@ final class AwsSession {
     private final Consumer<String> output;
     private final Consumer<String> errors;
     private volatile boolean closed;
-    private volatile boolean tested;
+    /** Whether Test Connection to AWS ever started, so the connection the saved login makes on open is not used. */
+    private volatile boolean everTested;
     private AwsIpRotatorManager inUse; // guarded by this; the connection the extension uses, until it is closed
-    private boolean testing; // guarded by this; from the start of Test Connection until its result reaches the tab
+    /** Whether a test is running now: from its start until its result reaches the tab. Guarded by this. */
+    private boolean testRunning;
 
     AwsSession(ProjectSettings settings, Connector aws, Executor background, Executor ui, Consumer<String> output,
                Consumer<String> errors) {
@@ -104,7 +106,7 @@ final class AwsSession {
      * @throws Exception saying why it could not connect, or that the extension unloaded while it connected
      */
     AwsIpRotatorManager test(AwsLogin login) throws Exception {
-        tested = true;
+        everTested = true;
         closeInUse();
         AwsIpRotatorManager manager = aws.connect(login);
         synchronized (this) {
@@ -130,11 +132,11 @@ final class AwsSession {
      */
     void startTest(AwsLogin login, Tested tab) {
         synchronized (this) {
-            if (testing) return;
-            testing = true;
+            if (testRunning) return;
+            testRunning = true;
         }
         // test sets this too, but on its own thread: the saved login's connection may reach the UI thread first.
-        tested = true;
+        everTested = true;
         tab.started();
         background.execute(() -> {
             AwsIpRotatorManager manager;
@@ -164,7 +166,7 @@ final class AwsSession {
     private boolean testEnded() {
         if (closed) return false;
         synchronized (this) {
-            testing = false;
+            testRunning = false;
         }
         settings.saveGatewayAdministration(false);
         return true;
@@ -177,7 +179,7 @@ final class AwsSession {
      */
     synchronized JobConnection jobConnection(AwsIpRotatorManager started) {
         if (closed) return JobConnection.UNLOADED;
-        return started != null && started == inUse && !testing ? JobConnection.CURRENT : JobConnection.REPLACED;
+        return started != null && started == inUse && !testRunning ? JobConnection.CURRENT : JobConnection.REPLACED;
     }
 
     /**
@@ -196,6 +198,6 @@ final class AwsSession {
 
     // Once the operator tests a connection, or the extension unloads, the one the saved login makes on open is not used.
     private boolean overtaken() {
-        return closed || tested;
+        return closed || everTested;
     }
 }
