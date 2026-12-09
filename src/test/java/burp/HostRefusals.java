@@ -29,4 +29,12 @@ final class HostRefusals {
     static String idnaCannotConvert(String host, String reason) {
         return "The host " + host + " cannot be converted to its xn-- form, the form requests carry it in: " + reason + ".";
     }
+
+    /**
+     * The refusal of host whose label mixes right-to-left and left-to-right letters, giving IDNA's reason and, after a
+     * colon, the label it names, such as "\u05D0a".
+     */
+    static String mixedDirections(String host, String label) {
+        return idnaCannotConvert(host, "The input does not conform to the rules for BiDi code points: " + label);
+    }
 }

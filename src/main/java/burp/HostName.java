@@ -75,8 +75,26 @@ final class HostName {
             // IDN wraps the ParseException that says why; its own message would start with that exception's class.
             String reason = e.getCause() instanceof ParseException cause ? cause.getMessage() : e.getMessage();
             throw new IllegalArgumentException("The host " + host + " cannot be converted to its xn-- form, the form "
-                    + "requests carry it in: " + reason + ".", e);
+                    + "requests carry it in: " + readable(reason) + ".", e);
         }
+    }
+
+    /**
+     * The reason IDNA gives for a label that breaks the BiDi rules, such as one mixing right-to-left and left-to-right
+     * letters, which it follows straight with the label it names: "...BiDi code points.\u05D0a". No other reason IDNA
+     * gives puts a full stop before the label it names.
+     */
+    private static final String BIDI_REASON = "The input does not conform to the rules for BiDi code points.";
+
+    /**
+     * IDNA's reason as a refusal gives it: the label {@link #BIDI_REASON} names straight after its full stop is set apart
+     * from the sentence by ": ", "...BiDi code points: \u05D0a". Any other reason is given as IDNA wrote it.
+     */
+    private static String readable(String reason) {
+        if (!reason.startsWith(BIDI_REASON) || reason.length() == BIDI_REASON.length()) {
+            return reason;
+        }
+        return BIDI_REASON.substring(0, BIDI_REASON.length() - 1) + ": " + reason.substring(BIDI_REASON.length());
     }
 
     /**

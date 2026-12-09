@@ -262,6 +262,21 @@ class MappingStoreTest {
         assertEquals(List.of(), names());
     }
 
+    /**
+     * A host whose label mixes a right-to-left letter, Hebrew alef, with a left-to-right one, in either order: IDNA names
+     * the label straight after its reason's full stop, which the refusal parts from the label as a sentence would.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\u05D0a.example | \u05D0a",
+            "a\u05D0.example | a\u05D0"})
+    void addDomainRefusesAHostWithMixedDirectionLettersGivingIdnasReasonApartFromTheLabelItNames(String host, String label) {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals(HostRefusals.mixedDirections(host, label), e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
     @Test void addDomainGivenTheXnFormBrowsersSendForAHostWithSharpSMakesThatMappingWhichItsRequestsFind() {
         var addition = mappings.add("XN--FA-HIA.de");
 
@@ -428,6 +443,21 @@ class MappingStoreTest {
         assertEquals(List.of("Kept the domain mapping \u0D7A\u0378.example, but no request can match it: "
                 + HostRefusals.idnaCannotConvert("\u0D7A\u0378.Example", "An unassigned code point was found in the input "
                         + "\u0D7A\u0378") + " Remove Domain in Domain Mappings removes it."), log);
+    }
+
+    @Test void aProjectMappingSavedUnderAHostWithMixedDirectionLettersIsKeptWithIdnasReasonApartFromTheLabelItNames() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("\u05D0a.Example", true, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", true, WEST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "\u05D0a.example"), names());
+        assertEquals(List.of(EAST), urls(mappings.find("\u05D0a.example")));
+        assertEquals(List.of("Kept the domain mapping \u05D0a.example, but no request can match it: "
+                + HostRefusals.mixedDirections("\u05D0a.Example", "\u05D0a") + " Remove Domain in Domain Mappings removes it."),
+                log);
     }
 
     @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {
