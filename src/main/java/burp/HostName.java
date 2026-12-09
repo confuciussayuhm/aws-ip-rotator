@@ -76,7 +76,7 @@ final class HostName {
             // IDN wraps the ParseException that says why; its own message would start with that exception's class.
             String reason = e.getCause() instanceof ParseException cause ? cause.getMessage() : e.getMessage();
             throw new IllegalArgumentException("The host " + host + " cannot be converted to its xn-- form, the form "
-                    + "requests carry it in: " + readable(reason) + ".", e);
+                    + "requests carry it in: " + labelSetApart(reason) + ".", e);
         }
     }
 
@@ -90,11 +90,11 @@ final class HostName {
             "A prohibited code point was found in the input");
 
     /**
-     * IDNA's reason as a refusal gives it: the label a reason among {@link #REASONS_GLUED_TO_THEIR_LABEL} names is set
-     * apart from the reason, less any full stop it ends with, by ": ", "...BiDi code points: \u05D0a" and "...found in the
-     * input: a\uE000". Any other reason is given as IDNA wrote it.
+     * IDNA's reason with the label it names set apart, as a refusal gives it: a reason among
+     * {@link #REASONS_GLUED_TO_THEIR_LABEL} loses any full stop it ends with and is parted from its label by ": ",
+     * "...BiDi code points: \u05D0a" and "...found in the input: a\uE000". Any other reason is given as IDNA wrote it.
      */
-    private static String readable(String reason) {
+    private static String labelSetApart(String reason) {
         for (String glued : REASONS_GLUED_TO_THEIR_LABEL) {
             if (reason.startsWith(glued) && reason.length() > glued.length()) {
                 String sentence = glued.endsWith(".") ? glued.substring(0, glued.length() - 1) : glued;
