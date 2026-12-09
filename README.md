@@ -33,7 +33,7 @@ Inspired by [fireprox](https://github.com/ustayready/fireprox) by [@ustayready](
 **Persistence**
 - Domain mappings, gateway assignments, rotation strategies, and enable state are saved to the Burp project file and restored on load
 - The AWS Configuration settings, including the secret key in plain text, both MCP opt-ins and the last stage and region choices of the two gateway dialogs are saved too, and the project reconnects to AWS when it opens (see [What the project saves](#what-the-project-saves))
-- One mapping per host, whatever case the host is written in (see [Configure Domain Mappings](#3-configure-domain-mappings))
+- One mapping per host, whatever case the host is written in, and a host in another script kept in the `xn--` form its requests carry (see [Configure Domain Mappings](#3-configure-domain-mappings))
 
 ## Prerequisites
 
@@ -133,7 +133,7 @@ Each host becomes a target URL from the request's scheme, host and port (the por
 
 In the **Domain Mappings** tab:
 
-1. **Add Domain** — enter the target domain (e.g. `api.example.com`)
+1. **Add Domain** — enter the target domain (e.g. `api.example.com`). Enter a host in another script as you write it, such as `bücher.example`, or in its `xn--` form: either way the mapping is kept under the `xn--` form, `xn--bcher-kva.example`, which is the form browsers send the host in, and the table and the extension output log show it (see below)
 2. In the right panel, **Add Gateway** — paste or enter the gateway URL; region and weight are auto-detected
 3. Repeat to add gateways from additional regions
 4. Choose a **Rotation Strategy** (Round Robin / Random / Weighted Random)
@@ -149,12 +149,16 @@ A mapping takes no gateway made for a path of its host, such as one an older ver
 
 A host has one mapping whatever case it is written in. Hosts are matched without regard to case, so `API.Example.com` and `api.example.com` name the same mapping, which is listed under the lowercase host. Adding a domain, adding a gateway (from this tab, **Use Selected** in the AWS Gateways tab, **Create Gateways**, or MCP gateway creation), pausing, removing, and routing requests all find that one mapping.
 
-Earlier versions could save one host under two spellings, as two mappings. When such a project loads, the records merge into one mapping under the lowercase host:
+A host in another script has one mapping too, kept under its `xn--` form: browsers and other clients send such a host in that form, so its requests find the mapping. **Add Domain** takes the host in its own script and converts it with IDNA (as Java's `java.net.IDN` does), so `bücher.example` and `BÜCHER.example` both give the mapping `xn--bcher-kva.example`, and the extension output log names both forms: `Added domain: xn--bcher-kva.example (entered as bücher.example)`. A gateway for `https://xn--bcher-kva.example` from **Create Gateway**, mass setup or MCP gateway creation joins that mapping; a target URL itself takes only the `xn--` form (see [Create Gateways](#2-create-gateways)). A host IDNA cannot convert, such as one with an emoji, is refused with a dialog giving the reason, and no mapping is made. Java converts by IDNA 2003, so a host with `ß`, `ς` or a zero-width joiner can come out in another form than a browser sends; when the table shows another form than Proxy history shows for the host's requests, add the form Proxy history shows.
+
+Earlier versions could save one host under two spellings, as two mappings: in two cases, or in its own script and in its `xn--` form. When such a project loads, the records merge into one mapping under the lowercase host, in its `xn--` form:
 
 - it holds the gateways of every record, each gateway once;
 - it is enabled if any of the records was enabled;
 - it keeps the rotation strategy of the record saved first;
-- the extension output log names the merge, for example `Merged the domain mappings API.example.com, api.example.com into api.example.com: a host has one mapping whatever its case`.
+- the extension output log names the merge, for example `Merged the domain mappings API.example.com, api.example.com into api.example.com: a host has one mapping whatever its case` or `Merged the domain mappings bücher.example, xn--bcher-kva.example into xn--bcher-kva.example: a host has one mapping, under the xn-- form requests carry it in`.
+
+A lone mapping saved under a host in its own script loads under its `xn--` form, and the log names both: `Converted the domain mapping münchen.example to xn--mnchen-3ya.example, the form requests carry it in`. A mapping saved under a host IDNA cannot convert is not loaded, since no request carries such a host; the log names it, how many gateways it held and why, and the other mappings load. The next save of the mappings drops it from the project; its gateways stay in AWS.
 
 The project file keeps the separate records until the mappings are next saved, which writes the one merged mapping: adding or removing a domain or gateway, changing a weight or strategy, or toggling the master switch saves them. Pausing or resuming the merged mapping before then updates every one of its records, so the next load gives the same result.
 
