@@ -1209,7 +1209,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Each region's results are streamed into the table as soon as that region returns, so the UI never blocks on
         // all regions; they stop once Test Connection replaces the connection, as the table then follows the new one.
-        var refresh = new GatewayTableRefresh(() -> session.check(manager),
+        var refresh = new GatewayTableRefresh(() -> session.jobConnection(manager),
                 this::addGatewayRow, mappingUpdates::targetRead);
         SwingWorker<Integer, Void> worker = new SwingWorker<>() {
             @Override
@@ -1356,8 +1356,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 @Override
                 protected void done() {
                     // The table lists the extension's connection; gateways made through a replaced one stay out of it.
-                    JobConnection connection = session.check(manager);
-                    if (!connection.reports()) return;
+                    JobConnection connection = session.jobConnection(manager);
+                    if (!connection.mayReport()) return;
                     try {
                         Map<String, Object> result = get();
                         @SuppressWarnings("unchecked")
@@ -2130,8 +2130,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 progressDialog.dispose();
                 // The AWS Gateways table lists the extension's connection: gateways made through a replaced one join
                 // only their mappings. After an unload the setup changes and shows nothing.
-                JobConnection connection = session.check(manager);
-                if (!connection.reports()) return;
+                JobConnection connection = session.jobConnection(manager);
+                if (!connection.mayReport()) return;
                 try {
                     Map<String, Object> result = get();
                     end.finish((Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>>) result.get("successByHost"),

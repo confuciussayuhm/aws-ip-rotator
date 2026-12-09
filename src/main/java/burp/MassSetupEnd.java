@@ -51,7 +51,7 @@ final class MassSetupEnd {
      */
     void finish(Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>> created, Map<String, List<String>> failed,
                 boolean cancelled, JobConnection connection) {
-        if (!connection.reports()) return;
+        if (!connection.mayReport()) return;
         int totalCreated = 0;
         int totalFailed = 0;
         int domainsWithGateways = 0;

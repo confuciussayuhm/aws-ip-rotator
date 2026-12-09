@@ -2,7 +2,7 @@ package burp;
 
 /**
  * What became of the AWS connection a gateway job ran through, by the time its result reaches the UI thread:
- * {@link AwsSession#check} answers it. The AWS Gateways table lists the gateways of the extension's connection, so only
+ * {@link AwsSession#jobConnection} answers it. The AWS Gateways table lists the gateways of the extension's connection, so only
  * a job whose connection is still current adds rows to it. Refresh List, Create Gateway and mass gateway setup decide
  * here what their results may still change.
  */
@@ -35,7 +35,7 @@ enum JobConnection {
     }
 
     /** Whether the job may still change anything or show its result: not once the extension unloaded. */
-    boolean reports() {
+    boolean mayReport() {
         return this != UNLOADED;
     }
 }

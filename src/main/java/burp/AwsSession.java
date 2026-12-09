@@ -175,7 +175,7 @@ final class AwsSession {
      * the extension unloaded. Test Connection to AWS replaces it as the test starts, as the tab stops using it then, and
      * a job on the connection the test makes is current only once the tab has that connection.
      */
-    synchronized JobConnection check(AwsIpRotatorManager started) {
+    synchronized JobConnection jobConnection(AwsIpRotatorManager started) {
         if (closed) return JobConnection.UNLOADED;
         return started != null && started == inUse && !testing ? JobConnection.CURRENT : JobConnection.REPLACED;
     }

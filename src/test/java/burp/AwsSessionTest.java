@@ -293,7 +293,7 @@ class AwsSessionTest {
 
         assertEquals(List.of(AwsLogin.profile("assessment", "us-east-1")), awsCalls);
         assertEquals(List.of("connected " + manager), testEnded);
-        assertEquals(JobConnection.CURRENT, session.check(manager), "A refused test replaces no connection");
+        assertEquals(JobConnection.CURRENT, session.jobConnection(manager), "A refused test replaces no connection");
         session.startTest(AwsLogin.profile("other", "eu-west-2"), tab);
         assertEquals(2, testsStarted, "Once it has, the tab can test again");
     }
@@ -399,16 +399,16 @@ class AwsSessionTest {
         session.startTest(AwsLogin.profile("assessment", "eu-west-2"), tab);
         run(background);
         run(ui);
-        assertEquals(JobConnection.CURRENT, session.check(first));
+        assertEquals(JobConnection.CURRENT, session.jobConnection(first));
 
         session.startTest(AwsLogin.profile("assessment", "us-east-1"), tab);
-        assertEquals(JobConnection.REPLACED, session.check(first), "The tab stops using a connection as its test starts");
+        assertEquals(JobConnection.REPLACED, session.jobConnection(first), "The tab stops using a connection as its test starts");
         run(background);
-        assertEquals(JobConnection.REPLACED, session.check(second), "No job runs on the tested one before the tab has it");
+        assertEquals(JobConnection.REPLACED, session.jobConnection(second), "No job runs on the tested one before the tab has it");
         run(ui);
 
-        assertEquals(JobConnection.REPLACED, session.check(first));
-        assertEquals(JobConnection.CURRENT, session.check(second));
+        assertEquals(JobConnection.REPLACED, session.jobConnection(first));
+        assertEquals(JobConnection.CURRENT, session.jobConnection(second));
     }
 
     @Test void aGatewayJobsConnectionIsReplacedByATestConnectionThatFailsToo() {
@@ -425,7 +425,7 @@ class AwsSessionTest {
         run(background);
         run(ui);
 
-        assertEquals(JobConnection.REPLACED, session.check(first));
+        assertEquals(JobConnection.REPLACED, session.jobConnection(first));
     }
 
     @Test void aGatewayJobOnTheSavedLoginsConnectionIsCurrentUntilTheExtensionUnloads() {
@@ -435,11 +435,11 @@ class AwsSessionTest {
         session.reopen(this::use);
         run(background);
         run(ui);
-        assertEquals(JobConnection.CURRENT, session.check(automatic));
+        assertEquals(JobConnection.CURRENT, session.jobConnection(automatic));
 
         session.close();
 
-        assertEquals(JobConnection.UNLOADED, session.check(automatic));
+        assertEquals(JobConnection.UNLOADED, session.jobConnection(automatic));
     }
 
     private final List<AwsIpRotatorManager> closed = new ArrayList<>();
