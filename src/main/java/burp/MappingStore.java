@@ -13,10 +13,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -89,37 +91,50 @@ final class MappingStore {
 
     /**
      * The characters browsers keep in a host's xn-- form (UTS #46 non-transitional processing, as the WHATWG URL Standard
-     * asks) but IDNA 2003 maps to others or drops, each as a refusal names it: the UTS #46 deviation characters.
+     * asks) but IDNA 2003 maps to others or drops: the UTS #46 deviation characters.
      */
-    private static final Map<Integer, String> DEVIATIONS = Map.of(
-            0x00DF, "ß (U+00DF)",
-            0x03C2, "ς (U+03C2)",
-            0x200C, "a zero-width non-joiner (U+200C)",
-            0x200D, "a zero-width joiner (U+200D)");
+    private static final Set<Integer> DEVIATIONS = Set.of(0x00DF, 0x03C2, 0x200C, 0x200D);
+
+    /** Words for the characters a refusal cannot show, as nothing of them can be seen. */
+    private static final Map<Integer, String> INVISIBLE = Map.of(
+            0x200C, "a zero-width non-joiner",
+            0x200D, "a zero-width joiner");
 
     /** The way round a host the store cannot name as browsers do, which a refusal ends with. */
     private static final String XN_FORM_HINT = "Add the host's xn-- form instead, as Proxy history shows it.";
 
     private static String toAscii(String host) {
-        host.codePoints().filter(DEVIATIONS::containsKey).findFirst().ifPresent(c -> {
-            throw new IllegalArgumentException("The host " + host + " holds " + DEVIATIONS.get(c) + ". Browsers keep it in "
-                    + "the xn-- form they send the host in, but the extension converts a host by IDNA 2003, which changes "
-                    + "or drops it, so its mapping would not match the host's requests. " + XN_FORM_HINT);
-        });
+        refuseIfHolding(host, DEVIATIONS::contains, ". Browsers keep it in the xn-- form they send the host in, but the "
+                + "extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not match the "
+                + "host's requests.", null);
         try {
             return IDN.toASCII(host);
         } catch (IllegalArgumentException e) {
-            host.codePoints().filter(MappingStore::unknownToIdna2003).findFirst().ifPresent(c -> {
-                throw new IllegalArgumentException("The host " + host + " holds " + Character.toString(c)
-                        + String.format(" (U+%04X)", c) + ", which the extension cannot convert to the xn-- form requests "
-                        + "carry the host in: it converts a host by IDNA 2003, which knows only the characters of Unicode "
-                        + "3.2. " + XN_FORM_HINT, e);
-            });
+            refuseIfHolding(host, MappingStore::unknownToIdna2003, ", which the extension cannot convert to the xn-- form "
+                    + "requests carry the host in: it converts a host by IDNA 2003, which knows only the characters of "
+                    + "Unicode 3.2.", e);
             // IDN wraps the ParseException that says why; its own message would start with that exception's class.
             String reason = e.getCause() instanceof ParseException cause ? cause.getMessage() : e.getMessage();
             throw new IllegalArgumentException("The host " + host + " cannot be converted to its xn-- form, the form "
                     + "requests carry it in: " + reason + ".", e);
         }
+    }
+
+    /**
+     * Refuses host when it holds a character among those: the refusal names the first such character, says why it is
+     * refused (because follows the character's name), and ends with {@link #XN_FORM_HINT}. cause, when not null, is the
+     * exception behind the refusal. Returns when host holds none.
+     */
+    private static void refuseIfHolding(String host, IntPredicate among, String because, Throwable cause) {
+        host.codePoints().filter(among).findFirst().ifPresent(c -> {
+            throw new IllegalArgumentException("The host " + host + " holds " + describe(c) + because + " " + XN_FORM_HINT,
+                    cause);
+        });
+    }
+
+    /** The character c as a refusal names it: itself, or words for one that cannot be seen, then its code point. */
+    private static String describe(int c) {
+        return INVISIBLE.getOrDefault(c, Character.toString(c)) + String.format(" (U+%04X)", c);
     }
 
     /**
