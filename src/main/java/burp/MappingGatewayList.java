@@ -29,7 +29,7 @@ final class MappingGatewayList {
 
     /** Shows the gateways of host's mapping; none when host is null or has no mapping. */
     void select(String host) {
-        selected = host == null ? null : MappingStore.name(host);
+        selected = host;
         follow();
     }
 

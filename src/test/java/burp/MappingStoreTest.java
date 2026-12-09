@@ -249,19 +249,45 @@ class MappingStoreTest {
                 "Converted the domain mapping münchen.example to xn--mnchen-3ya.example, the form requests carry it in"), log);
     }
 
-    @Test void aProjectMappingWhoseHostIdnaCannotConvertIsSkippedWithOneLogLineAndTheOtherMappingsLoad() {
-        String emoji = "😀.example";
+    @Test void aProjectMappingWhoseHostIdnaCannotConvertIsKeptUnderItsLowerCaseNameWithAWarningAndSavedBack() {
         var project = ProjectData.object();
-        project.setChildObject("domain_0", saved(emoji, true, EAST, WEST));
+        project.setChildObject("domain_0", saved("😀.Example", false, EAST, WEST));
         project.setChildObject("domain_1", saved("api.example.com", true, EAST));
         var log = new ArrayList<String>();
 
         mappings.load(project, log::add);
 
-        assertEquals(List.of("api.example.com"), names());
-        assertEquals(List.of("Skipped the domain mapping " + emoji + " and its 2 gateways: The host " + emoji + " cannot be "
+        assertEquals(List.of("api.example.com", "😀.example"), names());
+        DomainConfig kept = mappings.find("😀.example");
+        assertEquals(List.of(EAST, WEST), urls(kept));
+        assertFalse(kept.isEnabled());
+        assertEquals(List.of("Kept the domain mapping 😀.example, but no request can match it: The host 😀.Example cannot be "
                 + "converted to its xn-- form, the form requests carry it in: An unassigned code point was found in the input "
-                + "😀."), log);
+                + "😀. Remove Domain in Domain Mappings removes it."), log);
+
+        mappings.save(project, ProjectData::object);
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertEquals(List.of("api.example.com", "😀.example"), reloaded.all().stream().map(DomainConfig::getDomain).toList());
+        assertEquals(List.of(EAST, WEST), urls(reloaded.find("😀.example")));
+    }
+
+    @Test void aKeptMappingWhoseHostIdnaCannotConvertCanBePausedAndRemovedAndOtherHostsStillFindTheirs() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("😀.example", true, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", true, WEST));
+        mappings.load(project, message -> {});
+        DomainConfig kept = mappings.find("😀.example");
+
+        MappingStore.saveEnabled(project, kept, false);
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertFalse(reloaded.find("😀.example").isEnabled());
+
+        assertSame(kept, mappings.remove("😀.example"));
+        assertEquals(List.of("api.example.com"), names());
+        assertEquals(List.of(WEST), urls(mappings.find("API.example.com")));
+        assertNull(mappings.find("bücher.example"));
     }
 
     @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {
