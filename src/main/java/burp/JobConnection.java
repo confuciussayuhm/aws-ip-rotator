@@ -22,6 +22,18 @@ enum JobConnection {
         return this == CURRENT;
     }
 
+    /**
+     * What Create Gateway and mass gateway setup end with, in their summary and output log line, when they created
+     * gateways through a connection Test Connection to AWS replaced, so left them out of the AWS Gateways table; null
+     * when they left none out: the job's connection {@link #fillsTable fills the table}, or it created nothing.
+     */
+    String leftOutOfTable(int created) {
+        if (fillsTable() || created == 0) return null;
+        return created + " gateway(s) were not added to the AWS Gateways table: Test Connection to AWS replaced the "
+                + "connection they were created through. Refresh List shows them once a connection reaches that account "
+                + "again.";
+    }
+
     /** Whether the job may still change anything or show its result: not once the extension unloaded. */
     boolean reports() {
         return this != UNLOADED;

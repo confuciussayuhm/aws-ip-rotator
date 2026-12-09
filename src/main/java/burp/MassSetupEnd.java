@@ -31,12 +31,6 @@ final class MassSetupEnd {
         void error(String line);
     }
 
-    /** What the summary and the output log say when count gateways were left out of the AWS Gateways table. */
-    static String leftOut(int count) {
-        return count + " gateway(s) were not added to the AWS Gateways table: Test Connection to AWS replaced the connection "
-                + "they were created through. Refresh List shows them once a connection reaches that account again.";
-    }
-
     private final List<MassSetupHosts.Host> hosts;
     private final List<MassSetupHosts.Skipped> skipped;
     private final MappingStore mappings;
@@ -101,9 +95,9 @@ final class MassSetupEnd {
         summary.append("\nTotal: ").append(totalCreated).append(" gateway(s) created across ").append(domainsWithGateways)
                 .append(" domain(s)");
         if (totalFailed > 0) summary.append(", ").append(totalFailed).append(" failed");
-        // The table lists the extension's connection's gateways, and these were made through another one.
-        boolean leftOut = !connection.fillsTable() && totalCreated > 0;
-        if (leftOut) summary.append("\n\n").append(leftOut(totalCreated));
+        // The table lists the extension's connection's gateways, and these may have been made through another one.
+        String leftOut = connection.leftOutOfTable(totalCreated);
+        if (leftOut != null) summary.append("\n\n").append(leftOut);
         if (!notMapped.isEmpty()) {
             summary.append("\n\nCreated but not added to a domain mapping:");
             for (String reason : notMapped) summary.append("\n- ").append(reason);
@@ -114,6 +108,6 @@ final class MassSetupEnd {
         boolean clean = totalFailed == 0 && notMapped.isEmpty() && skipped.isEmpty();
         ui.summary(clean ? "Mass Setup Complete" : "Mass Setup Complete (with errors)", summary.toString(), !clean);
         ui.output("Mass gateway setup complete: " + totalCreated + " created, " + totalFailed + " failed"
-                + (leftOut ? ". " + leftOut(totalCreated) : ""));
+                + (leftOut != null ? ". " + leftOut : ""));
     }
 }

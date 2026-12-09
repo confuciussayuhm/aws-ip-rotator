@@ -18,6 +18,10 @@ class MassSetupEndTest {
     private static final MassSetupHosts.Host WWW = new MassSetupHosts.Host("www.example.com", Target.parse("https://www.example.com"));
     private static final AwsIpRotatorManager.AwsIpRotatorGateway EAST = gateway("abc123defg", "us-east-1", "https://api.example.com");
     private static final AwsIpRotatorManager.AwsIpRotatorGateway WEST = gateway("xyz789hijk", "eu-west-1", "https://api.example.com");
+    /** The note Create Gateway ends with too, for the same reason. */
+    private static final String TWO_LEFT_OUT = "2 gateway(s) were not added to the AWS Gateways table: Test Connection to "
+            + "AWS replaced the connection they were created through. Refresh List shows them once a connection reaches "
+            + "that account again.";
 
     private final MappingStore mappings = new MappingStore();
     /** What the end showed and changed outside the mapping store, in order. */
@@ -74,14 +78,11 @@ class MassSetupEndTest {
         assertEquals(List.of("https://abc123defg.execute-api.us-east-1.amazonaws.com/v1",
                 "https://xyz789hijk.execute-api.eu-west-1.amazonaws.com/v1"), urls("api.example.com"));
         assertEquals(List.of("mapping api.example.com", "save", "summary Mass Setup Complete (with errors) (warning)",
-                "output Mass gateway setup complete: 2 created, 1 failed. " + MassSetupEnd.leftOut(2)), shown);
+                "output Mass gateway setup complete: 2 created, 1 failed. " + TWO_LEFT_OUT), shown);
         assertEquals("Mass Setup Complete:\n\n"
                 + "+ api.example.com: 2 gateway(s) (us-east-1, eu-west-1)\n"
                 + "x www.example.com: Failed in ap-south-1: Rate exceeded\n"
-                + "\nTotal: 2 gateway(s) created across 1 domain(s), 1 failed\n\n" + MassSetupEnd.leftOut(2), summaries.get(0));
-        assertEquals("2 gateway(s) were not added to the AWS Gateways table: Test Connection to AWS replaced the "
-                + "connection they were created through. Refresh List shows them once a connection reaches that account "
-                + "again.", MassSetupEnd.leftOut(2));
+                + "\nTotal: 2 gateway(s) created across 1 domain(s), 1 failed\n\n" + TWO_LEFT_OUT, summaries.get(0));
     }
 
     @Test void afterTheExtensionUnloadedTheSetupAddsNoRowChangesNoMappingAndShowsNothing() {
