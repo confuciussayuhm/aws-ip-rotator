@@ -1,0 +1,24 @@
+package burp;
+
+/**
+ * The refusals of a host the extension cannot name as browsers do, as the operator reads them in Add Domain, Add Gateway
+ * and the warning on a kept mapping: written out once here, so each test that pins one says only the host and how the
+ * refusal names its character.
+ */
+final class HostRefusals {
+    private HostRefusals() {}
+
+    /** The refusal of host for holding ß, ς or a zero-width joiner or non-joiner, named as named, such as "ß (U+00DF)". */
+    static String keptByBrowsersChangedByIdna2003(String host, String named) {
+        return "The host " + host + " holds " + named + ". Browsers keep it in the xn-- form they send the host in, but the "
+                + "extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not match the "
+                + "host's requests. Add the host's xn-- form instead, as Proxy history shows it.";
+    }
+
+    /** The refusal of host for holding a character newer than Unicode 3.2, named as named, such as "😀 (U+1F600)". */
+    static String newerThanUnicode32(String host, String named) {
+        return "The host " + host + " holds " + named + ", which the extension cannot convert to the xn-- form requests "
+                + "carry the host in: it converts a host by IDNA 2003, which knows only the characters of Unicode 3.2. "
+                + "Add the host's xn-- form instead, as Proxy history shows it.";
+    }
+}

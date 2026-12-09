@@ -74,8 +74,8 @@ final class MappingRemoval {
      */
     static List<String> removeFromOtherHosts(MappingStore mappings, GatewayCleanup.Resource api, Target previousTarget,
                                              Target target) {
-        String host = MappingStore.name(target.host());
-        if (previousTarget != null && MappingStore.name(previousTarget.host()).equals(host)) return List.of();
+        String host = HostName.name(target.host());
+        if (previousTarget != null && HostName.name(previousTarget.host()).equals(host)) return List.of();
         List<String> log = new ArrayList<>();
         for (var removal : mappings.removeGatewaysOf(api, name -> !name.equals(host))) {
             DomainConfig dc = removal.mapping();

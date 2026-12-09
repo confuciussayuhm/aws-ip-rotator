@@ -1304,12 +1304,14 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
             logging.logToOutput("Creating gateways in " + selectedRegions.size() + " region(s) (parallel execution)...");
 
+            // The gateways the run made, and the regions that failed, each as "region: cause".
+            record CreationResult(List<AwsIpRotatorManager.AwsIpRotatorGateway> created, List<String> failures) {}
+
             // Use SwingWorker to create gateways in background
-            SwingWorker<Map<String, Object>, Void> worker = new SwingWorker<>() {
+            SwingWorker<CreationResult, Void> worker = new SwingWorker<>() {
                 @Override
-                protected Map<String, Object> doInBackground() {
-                    Map<String, Object> result = new HashMap<>();
-                    List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = Collections.synchronizedList(new ArrayList<>());
+                protected CreationResult doInBackground() {
+                    List<AwsIpRotatorManager.AwsIpRotatorGateway> created = Collections.synchronizedList(new ArrayList<>());
                     List<String> failures = Collections.synchronizedList(new ArrayList<>());
 
                     // Create executor service for parallel execution
@@ -1324,7 +1326,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                                 AwsIpRotatorManager.AwsIpRotatorGateway gateway = manager.createGatewayInRegion(host, region, stageName);
 
                                 if (gateway != null) {
-                                    successGateways.add(gateway);
+                                    created.add(gateway);
                                     logging.logToOutput("Created gateway: " + gateway.apiId + " in " + region);
                                 } else {
                                     failures.add(region + ": " + manager.getLastError());
@@ -1348,9 +1350,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                         executor.shutdown();
                     }
 
-                    result.put("success", successGateways);
-                    result.put("failures", failures);
-                    return result;
+                    return new CreationResult(created, failures);
                 }
 
                 @Override
@@ -1359,12 +1359,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     JobConnection connection = session.jobConnection(manager);
                     if (!connection.mayReport()) return;
                     try {
-                        Map<String, Object> result = get();
-                        @SuppressWarnings("unchecked")
-                        List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = (List<AwsIpRotatorManager.AwsIpRotatorGateway>) result.get("success");
-                        @SuppressWarnings("unchecked")
-                        List<String> failures = (List<String>) result.get("failures");
-                        var report = new CreationReport(successGateways, failures, dropped, connection);
+                        CreationResult result = get();
+                        var report = new CreationReport(result.created(), result.failures(), dropped, connection);
 
                         report.rows().forEach(AwsIpRotatorExtension.this::addGatewayRow);
 

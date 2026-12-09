@@ -2,6 +2,8 @@ package burp;
 
 import burp.api.montoya.persistence.PersistedObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import java.util.ArrayList;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
@@ -167,10 +169,73 @@ class MappingStoreTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(emoji));
 
-        assertEquals("The host " + emoji + " cannot be converted to its xn-- form, the form requests carry it in: "
-                + "An unassigned code point was found in the input 😀.", e.getMessage());
+        assertEquals(HostRefusals.newerThanUnicode32(emoji, "😀 (U+1F600)"), e.getMessage());
         assertEquals(List.of(), names());
         assertNull(mappings.find(emoji), "A host with no xn-- form has no mapping to find");
+    }
+
+    @Test void addDomainRefusesAHostIdnaRefusesForAnotherReasonThanAnUnknownCharacterGivingIdnasReason() {
+        String host = "b" + "ü".repeat(62) + "cher.example"; // a label whose xn-- form is longer than DNS allows
+
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals("The host " + host + " cannot be converted to its xn-- form, the form requests carry it in: "
+                + "The label in the input is too long.", e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
+    @Test void addDomainRefusesAHostWithSharpSNamingItAndAskingForTheXnFormProxyHistoryShowsAndMakesNoMapping() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add("faß.de"));
+
+        assertEquals(HostRefusals.keptByBrowsersChangedByIdna2003("faß.de", "ß (U+00DF)"), e.getMessage());
+        assertEquals(List.of(), names());
+        assertNull(mappings.find("fass.de"), "IDNA 2003 would have named the mapping fass.de");
+        assertNull(mappings.find("faß.de"));
+    }
+
+    /**
+     * The other characters browsers keep in a host's xn-- form but IDNA 2003 changes or drops, in a host IDNA 2003 would
+     * convert without a word, with how the refusal names each: the Persian word nameh-i with its zero-width non-joiner,
+     * and the Devanagari ksha with a zero-width joiner after its virama.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "ας.example | ς (U+03C2)",
+            "نامه\u200Cای.example | a zero-width non-joiner (U+200C)",
+            "क्\u200Dष.example | a zero-width joiner (U+200D)"})
+    void addDomainRefusesAHostWithAnotherCharacterBrowsersKeepButIdna2003ChangesOrDropsNamingIt(String host, String named) {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals(HostRefusals.keptByBrowsersChangedByIdna2003(host, named), e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
+    @Test void addDomainRefusesAHostWithALetterNewerThanUnicode32NamingItAndAskingForTheXnFormProxyHistoryShows() {
+        String host = "ൺൻ.example"; // two Malayalam chillu letters, from Unicode 5.1, which browsers convert
+
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals(HostRefusals.newerThanUnicode32(host, "ൺ (U+0D7A)"), e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
+    @Test void addDomainRefusesAHostWithACodePointStillUnassignedGivingIdnasReasonAndNoXnFormHint() {
+        String host = "\u0378.example"; // unassigned in every Unicode version, so browsers refuse the host too
+
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals("The host \u0378.example cannot be converted to its xn-- form, the form requests carry it in: "
+                + "An unassigned code point was found in the input \u0378.", e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
+    @Test void addDomainGivenTheXnFormBrowsersSendForAHostWithSharpSMakesThatMappingWhichItsRequestsFind() {
+        var addition = mappings.add("XN--FA-HIA.de");
+
+        assertEquals("xn--fa-hia.de", addition.mapping().getDomain());
+        assertEquals("Added domain: xn--fa-hia.de", addition.message());
+        assertSame(addition.mapping(), mappings.find("xn--fa-hia.de"), "A browser sends faß.de as xn--fa-hia.de");
+        assertNull(mappings.find("fass.de"));
     }
 
     @Test void addDomainKeepsAnAsciiHostInLowerCaseAndLogsItAsBefore() {
@@ -261,9 +326,9 @@ class MappingStoreTest {
         DomainConfig kept = mappings.find("😀.example");
         assertEquals(List.of(EAST, WEST), urls(kept));
         assertFalse(kept.isEnabled());
-        assertEquals(List.of("Kept the domain mapping 😀.example, but no request can match it: The host 😀.Example cannot be "
-                + "converted to its xn-- form, the form requests carry it in: An unassigned code point was found in the input "
-                + "😀. Remove Domain in Domain Mappings removes it."), log);
+        assertEquals(List.of("Kept the domain mapping 😀.example, but no request can match it: "
+                + HostRefusals.newerThanUnicode32("😀.Example", "😀 (U+1F600)") + " Remove Domain in Domain Mappings removes it."),
+                log);
 
         mappings.save(project, ProjectData::object);
         var reloaded = new MappingStore();
@@ -288,6 +353,33 @@ class MappingStoreTest {
         assertEquals(List.of("api.example.com"), names());
         assertEquals(List.of(WEST), urls(mappings.find("API.example.com")));
         assertNull(mappings.find("bücher.example"));
+    }
+
+    @Test void aProjectMappingSavedUnderAHostWithSharpSIsKeptUnderItsLowerCaseNameWithAWarningSavedBackAndRemovable() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("Faß.DE", true, EAST, WEST));
+        project.setChildObject("domain_1", saved("api.example.com", true, THIRD));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "faß.de"), names());
+        DomainConfig kept = mappings.find("faß.de");
+        assertEquals(List.of(EAST, WEST), urls(kept));
+        assertNull(mappings.find("fass.de"), "IDNA 2003 would have loaded it as fass.de, another host");
+        assertNull(mappings.find("xn--fa-hia.de"), "Requests carry the host as xn--fa-hia.de, which is not its name");
+        assertEquals(List.of("Kept the domain mapping faß.de, but no request can match it: "
+                + HostRefusals.keptByBrowsersChangedByIdna2003("Faß.DE", "ß (U+00DF)") + " Remove Domain in Domain Mappings "
+                + "removes it."), log);
+
+        mappings.save(project, ProjectData::object);
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertEquals(List.of("api.example.com", "faß.de"), reloaded.all().stream().map(DomainConfig::getDomain).toList());
+        assertEquals(List.of(EAST, WEST), urls(reloaded.find("faß.de")));
+
+        assertSame(kept, mappings.remove("Faß.de"));
+        assertEquals(List.of("api.example.com"), names());
     }
 
     @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {
