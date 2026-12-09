@@ -57,8 +57,7 @@ final class HostName {
     private static final String XN_FORM_HINT = "Add the host's xn-- form instead, as Proxy history shows it.";
 
     private static String toAscii(String host) {
-        // Browsers refuse a host holding a code point still unassigned too, so it has no xn-- form to ask for: IDNA,
-        // which refuses it as well, gives the reason.
+        // A host holding a code point still unassigned gets neither request for its xn-- form; name says why.
         boolean allAssigned = host.codePoints().allMatch(Character::isDefined);
         if (allAssigned) {
             refuseIfHolding(host, DEVIATIONS::contains, ". Browsers keep it in the xn-- form they send the host in, but "
@@ -122,13 +121,13 @@ final class HostName {
     }
 
     /**
-     * Whether c is a character Unicode 3.2 had not assigned, which is all IDNA 2003 knows, but Unicode has assigned
-     * since: IDNA refuses it on its own, and takes it when told to allow unassigned characters. A code point still
-     * unassigned is not one: browsers refuse a host holding it too, so there is no xn-- form to ask for.
+     * Whether c is a code point Unicode 3.2 had not assigned, which is all IDNA 2003 knows: IDNA refuses it on its own,
+     * and takes it when told to allow unassigned characters. {@link #toAscii} asks only about a host whose code points
+     * are all assigned, so there c is a character Unicode has assigned since.
      */
     private static boolean unknownToIdna2003(int c) {
         String character = Character.toString(c);
-        return c >= 0x80 && Character.isDefined(c) && !converts(character, 0) && converts(character, IDN.ALLOW_UNASSIGNED);
+        return c >= 0x80 && !converts(character, 0) && converts(character, IDN.ALLOW_UNASSIGNED);
     }
 
     private static boolean converts(String text, int flags) {
