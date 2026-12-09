@@ -31,6 +31,14 @@ final class HostRefusals {
     }
 
     /**
+     * The refusal of host whose label holds a code point Java's Unicode has not assigned, such as U+0378, giving IDNA's
+     * reason and, after a space, the label it names, with no request for an xn-- form.
+     */
+    static String unassignedCodePoint(String host, String label) {
+        return idnaCannotConvert(host, "An unassigned code point was found in the input " + label);
+    }
+
+    /**
      * The refusal of host whose label mixes right-to-left and left-to-right letters, giving IDNA's reason and, after a
      * colon, the label it names, such as "\u05D0a".
      */

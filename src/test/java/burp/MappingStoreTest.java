@@ -179,8 +179,7 @@ class MappingStoreTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
-        assertEquals("The host " + host + " cannot be converted to its xn-- form, the form requests carry it in: "
-                + "The label in the input is too long.", e.getMessage());
+        assertEquals(HostRefusals.idnaCannotConvert(host, "The label in the input is too long"), e.getMessage());
         assertEquals(List.of(), names());
     }
 
@@ -224,8 +223,7 @@ class MappingStoreTest {
 
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
-        assertEquals("The host \u0378.example cannot be converted to its xn-- form, the form requests carry it in: "
-                + "An unassigned code point was found in the input \u0378.", e.getMessage());
+        assertEquals(HostRefusals.unassignedCodePoint(host, "\u0378"), e.getMessage());
         assertEquals(List.of(), names());
     }
 
@@ -241,8 +239,7 @@ class MappingStoreTest {
             String host, String label) {
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
-        assertEquals(HostRefusals.idnaCannotConvert(host, "An unassigned code point was found in the input " + label),
-                e.getMessage());
+        assertEquals(HostRefusals.unassignedCodePoint(host, label), e.getMessage());
         assertEquals(List.of(), names());
     }
 
@@ -257,8 +254,7 @@ class MappingStoreTest {
     void addDomainRefusesAHostWithACodePointStillUnassignedAndSharpSGivingIdnasReasonAndNoXnFormHint(String host, String label) {
         var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
 
-        assertEquals(HostRefusals.idnaCannotConvert(host, "An unassigned code point was found in the input " + label),
-                e.getMessage());
+        assertEquals(HostRefusals.unassignedCodePoint(host, label), e.getMessage());
         assertEquals(List.of(), names());
     }
 
@@ -457,8 +453,8 @@ class MappingStoreTest {
         assertEquals(List.of("api.example.com", "\u0D7A\u0378.example"), names());
         assertEquals(List.of(EAST), urls(mappings.find("\u0D7A\u0378.example")));
         assertEquals(List.of("Kept the domain mapping \u0D7A\u0378.example, but no request can match it: "
-                + HostRefusals.idnaCannotConvert("\u0D7A\u0378.Example", "An unassigned code point was found in the input "
-                        + "\u0D7A\u0378") + " Remove Domain in Domain Mappings removes it."), log);
+                + HostRefusals.unassignedCodePoint("\u0D7A\u0378.Example", "\u0D7A\u0378")
+                + " Remove Domain in Domain Mappings removes it."), log);
     }
 
     @Test void aProjectMappingSavedUnderAHostWithMixedDirectionLettersIsKeptWithIdnasReasonApartFromTheLabelItNames() {
