@@ -2,6 +2,8 @@ package burp;
 
 import burp.api.montoya.persistence.PersistedObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import java.util.ArrayList;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
@@ -173,6 +175,45 @@ class MappingStoreTest {
         assertNull(mappings.find(emoji), "A host with no xn-- form has no mapping to find");
     }
 
+    @Test void addDomainRefusesAHostWithSharpSNamingItAndAskingForTheXnFormProxyHistoryShowsAndMakesNoMapping() {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add("faß.de"));
+
+        assertEquals("The host faß.de holds ß (U+00DF). Browsers keep it in the xn-- form they send the host in, but the "
+                + "extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not match the "
+                + "host's requests. Add the host's xn-- form instead, as Proxy history shows it.", e.getMessage());
+        assertEquals(List.of(), names());
+        assertNull(mappings.find("fass.de"), "IDNA 2003 would have named the mapping fass.de");
+        assertNull(mappings.find("faß.de"));
+    }
+
+    /**
+     * The other characters browsers keep in a host's xn-- form but IDNA 2003 changes or drops, in a host IDNA 2003 would
+     * convert without a word, with how the refusal names each: the Persian word nameh-i with its zero-width non-joiner,
+     * and the Devanagari ksha with a zero-width joiner after its virama.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "ας.example | ς (U+03C2)",
+            "نامه‌ای.example | a zero-width non-joiner (U+200C)",
+            "क्‍ष.example | a zero-width joiner (U+200D)"})
+    void addDomainRefusesAHostWithAnotherCharacterBrowsersKeepButIdna2003ChangesOrDropsNamingIt(String host, String named) {
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(host));
+
+        assertEquals("The host " + host + " holds " + named + ". Browsers keep it in the xn-- form they send the host in, "
+                + "but the extension converts a host by IDNA 2003, which changes or drops it, so its mapping would not "
+                + "match the host's requests. Add the host's xn-- form instead, as Proxy history shows it.", e.getMessage());
+        assertEquals(List.of(), names());
+    }
+
+    @Test void addDomainGivenTheXnFormBrowsersSendForAHostWithSharpSMakesThatMappingWhichItsRequestsFind() {
+        var addition = mappings.add("XN--FA-HIA.de");
+
+        assertEquals("xn--fa-hia.de", addition.mapping().getDomain());
+        assertEquals("Added domain: xn--fa-hia.de", addition.message());
+        assertSame(addition.mapping(), mappings.find("xn--fa-hia.de"), "A browser sends faß.de as xn--fa-hia.de");
+        assertNull(mappings.find("fass.de"));
+    }
+
     @Test void addDomainKeepsAnAsciiHostInLowerCaseAndLogsItAsBefore() {
         var addition = mappings.add("API.Example.com");
 
@@ -288,6 +329,34 @@ class MappingStoreTest {
         assertEquals(List.of("api.example.com"), names());
         assertEquals(List.of(WEST), urls(mappings.find("API.example.com")));
         assertNull(mappings.find("bücher.example"));
+    }
+
+    @Test void aProjectMappingSavedUnderAHostWithSharpSIsKeptUnderItsLowerCaseNameWithAWarningSavedBackAndRemovable() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("Faß.DE", true, EAST, WEST));
+        project.setChildObject("domain_1", saved("api.example.com", true, THIRD));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "faß.de"), names());
+        DomainConfig kept = mappings.find("faß.de");
+        assertEquals(List.of(EAST, WEST), urls(kept));
+        assertNull(mappings.find("fass.de"), "IDNA 2003 would have loaded it as fass.de, another host");
+        assertNull(mappings.find("xn--fa-hia.de"), "Requests carry the host as xn--fa-hia.de, which is not its name");
+        assertEquals(List.of("Kept the domain mapping faß.de, but no request can match it: The host Faß.DE holds ß (U+00DF). "
+                + "Browsers keep it in the xn-- form they send the host in, but the extension converts a host by IDNA 2003, "
+                + "which changes or drops it, so its mapping would not match the host's requests. Add the host's xn-- form "
+                + "instead, as Proxy history shows it. Remove Domain in Domain Mappings removes it."), log);
+
+        mappings.save(project, ProjectData::object);
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertEquals(List.of("api.example.com", "faß.de"), reloaded.all().stream().map(DomainConfig::getDomain).toList());
+        assertEquals(List.of(EAST, WEST), urls(reloaded.find("faß.de")));
+
+        assertSame(kept, mappings.remove("Faß.de"));
+        assertEquals(List.of("api.example.com"), names());
     }
 
     @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {

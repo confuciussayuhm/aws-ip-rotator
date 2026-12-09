@@ -23,7 +23,7 @@ import java.util.function.Supplier;
 /**
  * The Domain Mappings: one per host, whatever case the host is written in, and for a host in another script whether it
  * is written in that script or in its xn-- form. A mapping is named by {@link #name}: its host in lower case, in its
- * xn-- form. The one exception is a mapping a project saved under a host IDNA cannot convert, from before Add Domain
+ * xn-- form. The one exception is a mapping a project saved under a host {@link #name} refuses, from before Add Domain
  * refused such a host: it is kept under that host in lower case (see {@link #load}). Every path that adds, edits,
  * removes or looks up a mapping goes through here. Mass gateway setup ({@link MassSetupHosts}) groups the hosts of its
  * requests by their lower case itself, so that it skips a host in another script under the name Burp gave it, as the
@@ -69,7 +69,13 @@ final class MappingStore {
      * is first written in its xn-- form (IDNA ToASCII), xn--bcher-kva.example, the form a request carries it in. An
      * ASCII host is only lower-cased.
      *
-     * @throws IllegalArgumentException when IDNA cannot convert a host in another script, saying why
+     * Java converts by IDNA 2003, while browsers convert by UTS #46, which keeps four characters IDNA 2003 changes or
+     * drops: ß, ς, the zero-width non-joiner and the zero-width joiner. IDNA 2003 turns faß.de into fass.de, another
+     * host, where a browser sends xn--fa-hia.de, so a host holding any of them is refused before it is converted, and
+     * the refusal asks for the host's xn-- form, which is ASCII and so is only lower-cased.
+     *
+     * @throws IllegalArgumentException when the host holds one of those four characters, or IDNA cannot convert a host
+     *     in another script, saying why
      */
     static String name(String host) {
         return (isAscii(host) ? host : toAscii(host)).toLowerCase(Locale.ROOT);
@@ -79,7 +85,25 @@ final class MappingStore {
         return host.chars().allMatch(c -> c < 0x80);
     }
 
+    /**
+     * The characters browsers keep in a host's xn-- form (UTS #46 non-transitional processing, as the WHATWG URL Standard
+     * asks) but IDNA 2003 maps to others or drops, each as a refusal names it: the UTS #46 deviation characters.
+     */
+    private static final Map<Integer, String> DEVIATIONS = Map.of(
+            0x00DF, "ß (U+00DF)",
+            0x03C2, "ς (U+03C2)",
+            0x200C, "a zero-width non-joiner (U+200C)",
+            0x200D, "a zero-width joiner (U+200D)");
+
+    /** The way round a host the store cannot name as browsers do, which a refusal ends with. */
+    private static final String XN_FORM_HINT = "Add the host's xn-- form instead, as Proxy history shows it.";
+
     private static String toAscii(String host) {
+        host.codePoints().filter(DEVIATIONS::containsKey).findFirst().ifPresent(c -> {
+            throw new IllegalArgumentException("The host " + host + " holds " + DEVIATIONS.get(c) + ". Browsers keep it in "
+                    + "the xn-- form they send the host in, but the extension converts a host by IDNA 2003, which changes "
+                    + "or drops it, so its mapping would not match the host's requests. " + XN_FORM_HINT);
+        });
         try {
             return IDN.toASCII(host);
         } catch (IllegalArgumentException e) {
@@ -91,7 +115,7 @@ final class MappingStore {
     }
 
     /**
-     * The name host's mapping is kept under: its {@link #name}, or for a host IDNA cannot convert, the host in lower case,
+     * The name host's mapping is kept under: its {@link #name}, or for a host name refuses, the host in lower case,
      * the name {@link #load} keeps a mapping saved under such a host by. Never throws.
      */
     private static String keptName(String host) {
@@ -123,7 +147,7 @@ final class MappingStore {
      * script is kept under its xn-- form ({@link #name}), and the line names the form entered too. When the host already
      * has a mapping, whatever case or form it was entered in, nothing changes.
      *
-     * @throws IllegalArgumentException when IDNA cannot convert the host, saying why; nothing changes
+     * @throws IllegalArgumentException when {@link #name} refuses the host, saying why; nothing changes
      */
     Addition add(String host) {
         String name = name(host);
@@ -255,10 +279,11 @@ final class MappingStore {
      * under a host in another script, which loads under its xn-- form. A saved gateway the store refuses (see
      * {@link #addGateway(String, GatewayConfig, Target)}) is skipped and logged, and the rest of its mapping loads.
      *
-     * A mapping saved under a host IDNA cannot convert, as Add Domain took one before it refused such a host, is kept
-     * under the host in lower case, with its gateways, so nothing saved is lost, and the next save writes it back. No
-     * request can match it, since requests carry a host in its xn-- form, so the log warns of it and says how to remove
-     * it.
+     * A mapping saved under a host {@link #name} refuses, as Add Domain took one before it refused such a host (one IDNA
+     * cannot convert, or one holding a character IDNA 2003 changes or drops where browsers keep it, such as faß.de), is
+     * kept under the host in lower case, with its gateways, so nothing saved is lost, and the next save writes it back.
+     * No request can match it, since requests carry a host in the xn-- form browsers make, so the log warns of it and
+     * says how to remove it.
      */
     void load(PersistedObject project, Consumer<String> log) {
         clear();
