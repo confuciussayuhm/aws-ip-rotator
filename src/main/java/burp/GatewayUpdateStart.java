@@ -23,16 +23,16 @@ final class GatewayUpdateStart {
     /** An Update Gateway ready to run: the connection's update, and the target URL the user typed, trimmed. */
     record Ready(GatewayUpdate update, String typedTarget) {}
 
-    private final Supplier<GatewayUpdate> connection;
+    private final Supplier<GatewayUpdate> currentUpdate;
     private final Screen screen;
     private final Consumer<String> log;
 
     /**
-     * connection gives the Update Gateway of the extension's AWS connection, or null when the extension has none; log
+     * currentUpdate gives the Update Gateway of the extension's AWS connection, or null when the extension has none; log
      * writes a line to the output log.
      */
-    GatewayUpdateStart(Supplier<GatewayUpdate> connection, Screen screen, Consumer<String> log) {
-        this.connection = connection;
+    GatewayUpdateStart(Supplier<GatewayUpdate> currentUpdate, Screen screen, Consumer<String> log) {
+        this.currentUpdate = currentUpdate;
         this.screen = screen;
         this.log = log;
     }
@@ -42,7 +42,7 @@ final class GatewayUpdateStart {
      * user cancels or types no target.
      */
     Ready start(GatewayCleanup.Resource api) {
-        GatewayUpdate update = connection.get();
+        GatewayUpdate update = currentUpdate.get();
         if (update == null) {
             screen.notConnected();
             log.accept("Update Gateway refused for " + api.id() + " in " + api.region() + ": there is no AWS connection."
