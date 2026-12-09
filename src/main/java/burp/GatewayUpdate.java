@@ -6,6 +6,7 @@ import software.amazon.awssdk.services.apigateway.model.ConnectionType;
 import software.amazon.awssdk.services.apigateway.model.GetResourcesRequest;
 import software.amazon.awssdk.services.apigateway.model.GetStagesRequest;
 import software.amazon.awssdk.services.apigateway.model.IntegrationType;
+import software.amazon.awssdk.services.apigateway.model.NotFoundException;
 import software.amazon.awssdk.services.apigateway.model.Op;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
 import software.amazon.awssdk.services.apigateway.model.Resource;
@@ -13,16 +14,19 @@ import software.amazon.awssdk.services.apigateway.model.Stage;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
 /**
- * Update Gateway: points a rotator REST API at a new target, in the region the API lives in. The HTTP proxy
- * integrations of the root and /{proxy+} resources change first, then one new deployment goes to every stage, because a
- * stage serves the integrations of its deployment and not the ones the API holds now. When a step fails, the update puts
- * back what it changed: each stage it moved returns to its previous deployment and each integration to its previous URI,
- * so the target the AWS Gateways table reads from the integrations stays the one the stages serve. A deployment made
- * before the failure stays in the API, unused.
+ * Update Gateway: points a rotator REST API at a new target, in the region the API lives in. A root resource without
+ * an ANY method, as the rotator made one before it gave the root ANY, gets one first: an HTTP proxy to the new target's
+ * root, so every method on / reaches the target and not only the ones the root had. The HTTP proxy integrations of the
+ * root and /{proxy+} resources change next, then one new deployment goes to every stage, because a stage serves the
+ * methods and integrations of its deployment and not the ones the API holds now. When a step fails, the update puts back
+ * what it changed: each stage it moved returns to its previous deployment, each integration to its previous URI and an
+ * ANY method it added is removed, so the target the AWS Gateways table reads from the integrations stays the one the
+ * stages serve. A deployment made before the failure stays in the API, unused.
  */
 final class GatewayUpdate {
     private final Function<Region, ApiGatewayClient> restClient;
@@ -34,9 +38,15 @@ final class GatewayUpdate {
 
     /**
      * Whether every stage now serves the new target; the target the gateway had before, null when it could not be read
-     * or AWS held a URL the target parser refuses; and a sentence for the user that names the step that failed, if one did.
+     * or AWS held a URL the target parser refuses; whether the update added ANY on / and kept it; and a sentence for the
+     * user that says so and names the step that failed, if one did.
      */
-    record Result(boolean updated, Target previousTarget, String message) {}
+    record Result(boolean updated, Target previousTarget, boolean addedRootAny, String message) {
+        Result(boolean updated, Target previousTarget, String message) { this(updated, previousTarget, false, message); }
+    }
+
+    /** The method request header a caller sets to give the target an X-Forwarded-For header, as the created root has. */
+    private static final String FORWARDED_FOR = "method.request.header.X-My-X-Forwarded-For";
 
     /** One HTTP proxy integration to repoint: its resource and method, the URI it has, and the one it gets. */
     private record ProxyIntegration(String resourceId, String path, String method, String previousUri, String newUri) {
@@ -61,6 +71,11 @@ final class GatewayUpdate {
         private final String where;
         private final List<ProxyIntegration> changed = new ArrayList<>();
         private final List<Stage> deployed = new ArrayList<>();
+        /** The root resource's id, and whether it lacks an ANY method; read with the integrations. */
+        private String root;
+        private boolean rootLacksAny;
+        /** Whether the update has tried to add ANY on the root, so a failed step removes it. */
+        private boolean addingRootAny;
         /** The target as AWS holds it, for the messages; null until read. */
         private String previous;
         /** previous as the target parser reads it; null when the parser refuses it. */
@@ -93,6 +108,14 @@ final class GatewayUpdate {
                         + ". Nothing was changed.");
             }
 
+            if (rootLacksAny) {
+                addingRootAny = true;
+                try {
+                    addRootAny(target);
+                } catch (RuntimeException e) {
+                    return failed("adding ANY on /", e);
+                }
+            }
             for (ProxyIntegration integration : integrations) {
                 changed.add(integration);
                 try {
@@ -117,9 +140,10 @@ final class GatewayUpdate {
                     return failed("deploying stage " + stage.stageName(), e);
                 }
             }
-            return new Result(true, previousTarget, "Updated " + where + " from " + previous + " to " + target.url()
-                    + ", and deployed " + (stages.size() == 1 ? "stage " : "stages ")
-                    + String.join(", ", stages.stream().map(Stage::stageName).toList()) + ".");
+            return new Result(true, previousTarget, addingRootAny, "Updated " + where + " from " + previous + " to "
+                    + target.url() + ", and deployed " + (stages.size() == 1 ? "stage " : "stages ")
+                    + String.join(", ", stages.stream().map(Stage::stageName).toList()) + "."
+                    + (addingRootAny ? " Added ANY on /, so every method on the root path now reaches the target." : ""));
         }
 
         // AWS can hold a URL the rotator never makes, such as one with a query; it names no host the mappings know.
@@ -140,6 +164,8 @@ final class GatewayUpdate {
                 var page = client.getResources(GetResourcesRequest.builder().restApiId(id).position(position).limit(500).build());
                 for (Resource resource : page.items()) {
                     if ("/".equals(resource.path())) {
+                        root = resource.id();
+                        rootLacksAny = !resource.resourceMethods().containsKey("ANY");
                         for (String method : resource.resourceMethods().keySet()) {
                             String uri = proxyUri(resource.id(), method);
                             if (uri == null) continue;
@@ -163,6 +189,19 @@ final class GatewayUpdate {
             return proxy ? integration.uri() : null;
         }
 
+        /**
+         * Gives the root an ANY method that is an HTTP proxy to target's root, which hands the target the X-Forwarded-For
+         * header a caller sets, as a created root does.
+         */
+        private void addRootAny(Target target) {
+            client.putMethod(b -> b.restApiId(id).resourceId(root).httpMethod("ANY").authorizationType("NONE")
+                    .apiKeyRequired(false).requestParameters(Map.of(FORWARDED_FOR, false)));
+            client.putIntegration(b -> b.restApiId(id).resourceId(root).httpMethod("ANY").type(IntegrationType.HTTP_PROXY)
+                    .integrationHttpMethod("ANY").uri(target.url() + "/").connectionType(ConnectionType.INTERNET)
+                    .passthroughBehavior("WHEN_NO_MATCH")
+                    .requestParameters(Map.of("integration.request.header.X-Forwarded-For", FORWARDED_FOR)));
+        }
+
         private void repoint(ProxyIntegration integration, String uri) {
             client.updateIntegration(b -> b.restApiId(id).resourceId(integration.resourceId()).httpMethod(integration.method())
                     .patchOperations(PatchOperation.builder().op(Op.REPLACE).path("/uri").value(uri).build()));
@@ -176,7 +215,8 @@ final class GatewayUpdate {
 
         /**
          * After step failed: returns each deployed stage to its previous deployment and each changed integration to its
-         * previous URI, the one that failed included in case AWS applied it, and says what happened.
+         * previous URI, the one that failed included in case AWS applied it, removes the ANY on / it added, if AWS holds
+         * one, and says what happened.
          */
         private Result failed(String step, RuntimeException cause) {
             String restoreStep = null;
@@ -200,6 +240,18 @@ final class GatewayUpdate {
                 } catch (RuntimeException e) {
                     if (restoreStep == null) {
                         restoreStep = "putting back the " + integration.path() + " " + integration.method() + " integration";
+                        restoreError = e.getMessage();
+                    }
+                }
+            }
+            if (addingRootAny) {
+                try {
+                    client.deleteMethod(b -> b.restApiId(id).resourceId(root).httpMethod("ANY"));
+                } catch (NotFoundException e) {
+                    // AWS never added it
+                } catch (RuntimeException e) {
+                    if (restoreStep == null) {
+                        restoreStep = "removing the ANY method it added on /";
                         restoreError = e.getMessage();
                     }
                 }
