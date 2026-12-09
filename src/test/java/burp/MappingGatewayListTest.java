@@ -28,6 +28,26 @@ class MappingGatewayListTest {
         assertEquals(1, changes);
     }
 
+    @Test void aMappingKeptUnderAHostIdnaCannotConvertShowsItsGatewaysWhenSelectedAndTakesNoNewOne() {
+        var project = ProjectData.object();
+        var saved = ProjectData.object();
+        saved.setString("domain", "😀.example");
+        var gateway = ProjectData.object();
+        gateway.setString("url", EAST);
+        gateway.setString("region", "us-east-1");
+        saved.setChildObject("gateway_0", gateway);
+        project.setChildObject("domain_0", saved);
+        mappings.load(project, message -> {});
+
+        list.select("😀.example");
+
+        assertEquals(List.of(EAST), urls(list.rows()));
+        var refusal = assertThrows(IllegalArgumentException.class,
+                () -> list.add("😀.example", new GatewayConfig(WEST, "eu-west-1"), null));
+        assertTrue(refusal.getMessage().startsWith("The host 😀.example cannot be converted to its xn-- form"), refusal.getMessage());
+        assertEquals(List.of(EAST), urls(list.rows()));
+    }
+
     @Test void theSelectedGatewayIsFoundAtWhateverRowTheChangesAroundItLeaveItOn() {
         mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
         mappings.addGateway("api.example.com", new GatewayConfig(WEST, "eu-west-1"));

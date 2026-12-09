@@ -122,6 +122,66 @@ class MappingStoreTest {
         assertEquals(List.of("other.example"), names());
     }
 
+    @Test void aHostInAnotherScriptHasOneMappingUnderItsXnFormWhichItsRequestsFind() {
+        DomainConfig mapping = mappings.ensure("bücher.example");
+
+        assertEquals("xn--bcher-kva.example", mapping.getDomain());
+        assertSame(mapping, mappings.find("xn--bcher-kva.example"), "A request carries the host in its xn-- form");
+        assertSame(mapping, mappings.find("BÜCHER.example"));
+        assertSame(mapping, mappings.ensure("XN--BCHER-KVA.EXAMPLE"));
+        assertEquals(List.of("xn--bcher-kva.example"), names());
+    }
+
+    @Test void addDomainKeepsAHostInAnotherScriptUnderItsXnFormAndItsLogLineNamesBothForms() {
+        var addition = mappings.add("bücher.example");
+
+        assertEquals("xn--bcher-kva.example", addition.mapping().getDomain());
+        assertEquals("Added domain: xn--bcher-kva.example (entered as bücher.example)", addition.message());
+        assertSame(addition.mapping(), mappings.find("xn--bcher-kva.example"));
+        assertTrue(addition.mapping().isEnabled());
+        assertEquals(0, addition.mapping().getGatewayCount());
+    }
+
+    @Test void addDomainGivenAHostInAnotherScriptInAnotherCaseOrInItsXnFormFindsItsMappingAndMakesNoSecond() {
+        DomainConfig mapping = mappings.add("bücher.example").mapping();
+
+        assertEquals(new MappingStore.Addition(null, null), mappings.add("BÜCHER.example"));
+        assertEquals(new MappingStore.Addition(null, null), mappings.add("xn--bcher-kva.example"));
+        assertEquals(List.of("xn--bcher-kva.example"), names());
+        assertSame(mapping, mappings.find("bücher.example"));
+    }
+
+    @Test void createGatewayForTheXnFormOfAHostAddDomainWasGivenInItsScriptAddsToThatOneMapping() {
+        DomainConfig mapping = mappings.add("bücher.example").mapping();
+
+        var result = MappingAddition.add(mappings, Target.parse("https://xn--bcher-kva.example"),
+                List.of(new GatewayCreation.DeployedGateway("us-east-1", "abc123defg", EAST + "/")), true, reason -> fail(reason));
+
+        assertEquals("xn--bcher-kva.example", result.domain());
+        assertEquals(List.of("xn--bcher-kva.example"), names());
+        assertEquals(List.of(EAST), urls(mapping));
+    }
+
+    @Test void addDomainRefusesAHostIdnaCannotConvertSayingWhyAndMakesNoMapping() {
+        String emoji = "😀.example";
+
+        var e = assertThrows(IllegalArgumentException.class, () -> mappings.add(emoji));
+
+        assertEquals("The host " + emoji + " cannot be converted to its xn-- form, the form requests carry it in: "
+                + "An unassigned code point was found in the input 😀.", e.getMessage());
+        assertEquals(List.of(), names());
+        assertNull(mappings.find(emoji), "A host with no xn-- form has no mapping to find");
+    }
+
+    @Test void addDomainKeepsAnAsciiHostInLowerCaseAndLogsItAsBefore() {
+        var addition = mappings.add("API.Example.com");
+
+        assertEquals("api.example.com", addition.mapping().getDomain());
+        assertEquals("Added domain: api.example.com", addition.message());
+        assertEquals(new MappingStore.Addition(null, null), mappings.add("api.example.COM"));
+        assertEquals(List.of("api.example.com"), names());
+    }
+
     @Test void aWeightEditChangesOnlyThatGatewaysWeightAndKeepsItWhereItIs() {
         mappings.addGateway("api.example.com", new GatewayConfig(EAST, "us-east-1"));
         mappings.addGateway("api.example.com", new GatewayConfig(WEST, "eu-west-1", 30));
@@ -165,6 +225,69 @@ class MappingStoreTest {
         assertEquals(List.of(
                 "Merged the domain mappings API.example.com, Api.Example.com, api.example.com into api.example.com: a host has one mapping whatever its case",
                 "Merged the domain mappings Paused.example, paused.example into paused.example: a host has one mapping whatever its case"), log);
+    }
+
+    @Test void aProjectHoldingAHostInItsScriptAndInItsXnFormLoadsOneMappingUnderTheXnForm() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("bücher.example", false, EAST));
+        project.setChildObject("domain_1", saved("xn--bcher-kva.example", true, EAST, WEST));
+        project.setChildObject("domain_2", saved("münchen.example", false, THIRD));
+        project.setChildObject("domain_3", saved("api.example.com", true, EAST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "xn--bcher-kva.example", "xn--mnchen-3ya.example"), names());
+        DomainConfig merged = mappings.find("xn--bcher-kva.example");
+        assertEquals(List.of(EAST, WEST), urls(merged));
+        assertTrue(merged.isEnabled());
+        assertEquals(List.of(THIRD), urls(mappings.find("xn--mnchen-3ya.example")));
+        assertFalse(mappings.find("xn--mnchen-3ya.example").isEnabled());
+        assertEquals(List.of(
+                "Merged the domain mappings bücher.example, xn--bcher-kva.example into xn--bcher-kva.example: a host has one "
+                        + "mapping, under the xn-- form requests carry it in",
+                "Converted the domain mapping münchen.example to xn--mnchen-3ya.example, the form requests carry it in"), log);
+    }
+
+    @Test void aProjectMappingWhoseHostIdnaCannotConvertIsKeptUnderItsLowerCaseNameWithAWarningAndSavedBack() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("😀.Example", false, EAST, WEST));
+        project.setChildObject("domain_1", saved("api.example.com", true, EAST));
+        var log = new ArrayList<String>();
+
+        mappings.load(project, log::add);
+
+        assertEquals(List.of("api.example.com", "😀.example"), names());
+        DomainConfig kept = mappings.find("😀.example");
+        assertEquals(List.of(EAST, WEST), urls(kept));
+        assertFalse(kept.isEnabled());
+        assertEquals(List.of("Kept the domain mapping 😀.example, but no request can match it: The host 😀.Example cannot be "
+                + "converted to its xn-- form, the form requests carry it in: An unassigned code point was found in the input "
+                + "😀. Remove Domain in Domain Mappings removes it."), log);
+
+        mappings.save(project, ProjectData::object);
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertEquals(List.of("api.example.com", "😀.example"), reloaded.all().stream().map(DomainConfig::getDomain).toList());
+        assertEquals(List.of(EAST, WEST), urls(reloaded.find("😀.example")));
+    }
+
+    @Test void aKeptMappingWhoseHostIdnaCannotConvertCanBePausedAndRemovedAndOtherHostsStillFindTheirs() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("😀.example", true, EAST));
+        project.setChildObject("domain_1", saved("api.example.com", true, WEST));
+        mappings.load(project, message -> {});
+        DomainConfig kept = mappings.find("😀.example");
+
+        MappingStore.saveEnabled(project, kept, false);
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertFalse(reloaded.find("😀.example").isEnabled());
+
+        assertSame(kept, mappings.remove("😀.example"));
+        assertEquals(List.of("api.example.com"), names());
+        assertEquals(List.of(WEST), urls(mappings.find("API.example.com")));
+        assertNull(mappings.find("bücher.example"));
     }
 
     @Test void savingRewritesTheMappingRecordsAndLeavesTheProjectsOtherRecords() {
@@ -223,6 +346,21 @@ class MappingStoreTest {
         var reloaded = new MappingStore();
         reloaded.load(project, message -> {});
         assertFalse(reloaded.find("api.example.com").isEnabled());
+    }
+
+    @Test void pausingAMappingLoadedFromRecordsInItsScriptAndItsXnFormKeepsItPausedOnTheNextLoad() {
+        var project = ProjectData.object();
+        project.setChildObject("domain_0", saved("😀.example", true, THIRD));
+        project.setChildObject("domain_1", saved("bücher.example", true, EAST));
+        project.setChildObject("domain_2", saved("xn--bcher-kva.example", true, WEST));
+        mappings.load(project, message -> {});
+
+        MappingStore.saveEnabled(project, mappings.find("xn--bcher-kva.example"), false);
+
+        var reloaded = new MappingStore();
+        reloaded.load(project, message -> {});
+        assertFalse(reloaded.find("xn--bcher-kva.example").isEnabled());
+        assertEquals(List.of(EAST, WEST), urls(reloaded.find("xn--bcher-kva.example")));
     }
 
     private List<String> names() { return mappings.all().stream().map(DomainConfig::getDomain).toList(); }

@@ -1,0 +1,36 @@
+{
+  "request": {
+    "waitSeconds": 10
+  },
+  "reply": {
+    "targetUrl": "https://target.example",
+    "stageName": "v1",
+    "state": "RUNNING",
+    "completed": 2,
+    "total": 4,
+    "elapsedSeconds": 12,
+    "results": [
+      {
+        "region": "us-east-1",
+        "status": "CREATED",
+        "apiId": "n4b7q2t9e6",
+        "proxyUrl": "https://n4b7q2t9e6.execute-api.us-east-1.amazonaws.com/v1/"
+      },
+      {
+        "region": "eu-west-1",
+        "status": "EXISTS",
+        "apiIds": [
+          "k7m2p9q4r1"
+        ]
+      },
+      {
+        "region": "ap-northeast-1",
+        "status": "CHECKING"
+      },
+      {
+        "region": "eu-west-2",
+        "status": "CREATING"
+      }
+    ]
+  }
+}

@@ -156,9 +156,10 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 relayed);
     }
 
-    // Off Burp's loading thread, so a slow AWS answer does not hold up the extension loading.
+    // Off Burp's loading thread and the event thread, so a slow AWS answer holds up neither the extension loading nor
+    // Burp's window: the connection the project's saved login makes, and Test Connection to AWS.
     private static void inBackground(Runnable task) {
-        Thread thread = new Thread(task, "AWS IP Rotator: connect with the project's saved login");
+        Thread thread = new Thread(task, "AWS IP Rotator: connect to AWS");
         thread.setDaemon(true);
         thread.start();
     }
@@ -212,7 +213,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) + " ms");
             SwingUtilities.invokeLater(() -> {
                 if (!unloaded && awsManager == manager) {
-                    gatewaysTableModel.addRow(new Object[]{g.apiId, g.name, g.targetUrl, g.proxyUrl, g.region, g.createdDate.toString()});
+                    addGatewayRow(g);
                 }
             });
             return new GatewayCreation.DeployedGateway(g.region, g.apiId, g.proxyUrl);
@@ -517,15 +518,21 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
             if (domain != null && !domain.trim().isEmpty()) {
                 domain = domain.trim();
-                if (config.mappings.find(domain) != null) {
+                MappingStore.Addition addition;
+                try {
+                    addition = config.mappings.add(domain);
+                } catch (IllegalArgumentException ex) {
+                    JOptionPane.showMessageDialog(mainPanel, ex.getMessage(), "Invalid Domain", JOptionPane.ERROR_MESSAGE);
+                    return;
+                }
+                if (addition.mapping() == null) {
                     JOptionPane.showMessageDialog(mainPanel,
                         "Domain already exists!",
                         "Duplicate Domain",
                         JOptionPane.WARNING_MESSAGE);
                 } else {
-                    DomainConfig dc = config.mappings.ensure(domain);
-                    mappingsTableModel.addMapping(dc);
-                    logging.logToOutput("Added domain: " + dc.getDomain());
+                    mappingsTableModel.addMapping(addition.mapping());
+                    logging.logToOutput(addition.message());
                     saveDomainMappings();
                 }
             }
@@ -757,12 +764,21 @@ public class AwsIpRotatorExtension implements BurpExtension {
     }
 
     /**
+     * Adds gateway's row to the AWS Gateways table, its fields in the order of the table's columns. Refresh List, Create
+     * Gateway, MCP creation and mass gateway setup each add their gateways through here.
+     */
+    private void addGatewayRow(AwsIpRotatorManager.AwsIpRotatorGateway gateway) {
+        gatewaysTableModel.addRow(new Object[]{gateway.apiId, gateway.name, gateway.targetUrl, gateway.proxyUrl,
+                gateway.region, gateway.createdDate.toString()});
+    }
+
+    /**
      * Create the AWS Gateway Management panel
      */
     private JPanel createAWSManagementPanel() {
         JPanel panel = new JPanel(new BorderLayout(10, 10));
 
-        // Gateway list table
+        // Gateway list table; addGatewayRow fills a row in this order.
         String[] columnNames = {"API ID", "Name", "Target URL", "Proxy URL", "Region", "Created"};
         gatewaysTableModel = new DefaultTableModel(columnNames, 0) {
             @Override
@@ -1079,27 +1095,40 @@ public class AwsIpRotatorExtension implements BurpExtension {
                 default -> login = AwsLogin.defaultCredentials(region);
             }
 
-            gatewayAdmin.disable();
-            allowMcp.setSelected(false);
-            allowMcp.setEnabled(false);
-            awsManager = null;
-            try {
-                // Saves the login in the project when it connects; a failed test leaves the saved one.
-                awsManager = session.test(login);
-            } catch (Exception failure) {
-                logging.logToError("Failed to connect to AWS: " + failure.getMessage());
-                JOptionPane.showMessageDialog(mainPanel,
-                    "Failed to connect: " + failure.getMessage(),
-                    "Error",
-                    JOptionPane.ERROR_MESSAGE);
-                return;
-            }
-            allowMcp.setEnabled(bridgeRegistered && !unloaded);
-            logging.logToOutput("Successfully connected to AWS in region: " + region);
-            JOptionPane.showMessageDialog(mainPanel,
-                "Successfully connected to AWS!",
-                "Success",
-                JOptionPane.INFORMATION_MESSAGE);
+            // Connects off the event thread and logs the result; saves the login in the project when it connects, and a
+            // failed test leaves the saved one. If the extension unloads first, nothing comes back. A test the session
+            // refuses, while an earlier one's result is not back, never starts, and the tab stays as it was.
+            session.startTest(login, new AwsSession.Tested() {
+                @Override
+                public void started() {
+                    gatewayAdmin.disable();
+                    allowMcp.setSelected(false);
+                    allowMcp.setEnabled(false);
+                    awsManager = null;
+                    // The session refuses a second test until this one's result is back, and the button says so meanwhile.
+                    connectButton.setEnabled(false);
+                }
+
+                @Override
+                public void connected(AwsIpRotatorManager manager) {
+                    connectButton.setEnabled(true);
+                    awsManager = manager;
+                    allowMcp.setEnabled(bridgeRegistered && !unloaded);
+                    JOptionPane.showMessageDialog(mainPanel,
+                        "Successfully connected to AWS!",
+                        "Success",
+                        JOptionPane.INFORMATION_MESSAGE);
+                }
+
+                @Override
+                public void failed(String reason) {
+                    connectButton.setEnabled(true);
+                    JOptionPane.showMessageDialog(mainPanel,
+                        "Failed to connect: " + reason,
+                        "Error",
+                        JOptionPane.ERROR_MESSAGE);
+                }
+            });
         });
         panel.add(connectButton, gbc);
 
@@ -1167,10 +1196,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         // The refresh reads AWS through this connection to the end, even if Test Connection replaces it meanwhile.
         var manager = awsManager;
         if (manager == null) {
-            JOptionPane.showMessageDialog(mainPanel,
-                "Please configure AWS credentials first in the 'AWS Configuration' tab",
-                "Not Connected",
-                JOptionPane.WARNING_MESSAGE);
+            warnNotConnected();
             return;
         }
 
@@ -1183,16 +1209,8 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
         // Each region's results are streamed into the table as soon as that region returns, so the UI never blocks on
         // all regions; they stop once Test Connection replaces the connection, as the table then follows the new one.
-        var refresh = new GatewayTableRefresh(() -> !unloaded && awsManager == manager,
-                gateway -> gatewaysTableModel.addRow(new Object[]{
-                    gateway.apiId,
-                    gateway.name,
-                    gateway.targetUrl,
-                    gateway.proxyUrl,
-                    gateway.region,
-                    gateway.createdDate.toString()
-                }),
-                mappingUpdates::targetRead);
+        var refresh = new GatewayTableRefresh(() -> session.jobConnection(manager),
+                this::addGatewayRow, mappingUpdates::targetRead);
         SwingWorker<Integer, Void> worker = new SwingWorker<>() {
             @Override
             protected Integer doInBackground() {
@@ -1220,6 +1238,17 @@ public class AwsIpRotatorExtension implements BurpExtension {
         worker.execute();
     }
 
+    /**
+     * The Not Connected warning that Refresh List, Create Gateway and Update Gateway show when the extension has no AWS
+     * connection, which sends the user to the AWS Configuration tab.
+     */
+    private void warnNotConnected() {
+        JOptionPane.showMessageDialog(mainPanel,
+            "Please configure AWS credentials first in the 'AWS Configuration' tab",
+            "Not Connected",
+            JOptionPane.WARNING_MESSAGE);
+    }
+
     /** Enable/disable the gateway list action buttons (used during async refresh/delete). */
     private void setGatewayButtonsEnabled(boolean enabled) {
         if (refreshButton != null) refreshButton.setEnabled(enabled);
@@ -1242,10 +1271,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
      */
     private void createGateway() {
         if (awsManager == null) {
-            JOptionPane.showMessageDialog(mainPanel,
-                "Please configure AWS credentials first in the 'AWS Configuration' tab",
-                "Not Connected",
-                JOptionPane.WARNING_MESSAGE);
+            warnNotConnected();
             return;
         }
 
@@ -1329,26 +1355,18 @@ public class AwsIpRotatorExtension implements BurpExtension {
 
                 @Override
                 protected void done() {
-                    if (unloaded) return;
+                    // The table lists the extension's connection; gateways made through a replaced one stay out of it.
+                    JobConnection connection = session.jobConnection(manager);
+                    if (!connection.mayReport()) return;
                     try {
                         Map<String, Object> result = get();
                         @SuppressWarnings("unchecked")
                         List<AwsIpRotatorManager.AwsIpRotatorGateway> successGateways = (List<AwsIpRotatorManager.AwsIpRotatorGateway>) result.get("success");
                         @SuppressWarnings("unchecked")
                         List<String> failures = (List<String>) result.get("failures");
-                        // The table lists the extension's connection; gateways made through a replaced one stay out of it.
-                        var report = new CreationReport(successGateways, failures, dropped, awsManager != manager);
+                        var report = new CreationReport(successGateways, failures, dropped, connection);
 
-                        for (AwsIpRotatorManager.AwsIpRotatorGateway gateway : report.rows()) {
-                            gatewaysTableModel.addRow(new Object[]{
-                                gateway.apiId,
-                                gateway.name,
-                                gateway.targetUrl,
-                                gateway.proxyUrl,
-                                gateway.region,
-                                gateway.createdDate.toString()
-                            });
-                        }
+                        report.rows().forEach(AwsIpRotatorExtension.this::addGatewayRow);
 
                         JOptionPane.showMessageDialog(mainPanel, report.summary(), report.title(),
                             report.failed() ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE);
@@ -1871,7 +1889,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             StringBuilder message = new StringBuilder(setup.skipped().isEmpty()
                 ? "No domains found in the selected items."
                 : "No host of the selected items can have a gateway made for it.");
-            appendSkipped(message, setup.skipped());
+            MassSetupHosts.appendSkipped(message, setup.skipped());
             JOptionPane.showMessageDialog(mainPanel,
                 message.toString(),
                 "Send to AWS IP Rotator",
@@ -1909,13 +1927,6 @@ public class AwsIpRotatorExtension implements BurpExtension {
             settings.saveChoices(GatewayChoices.Dialog.MASS_SETUP, dialog.choices());
             executeMassGatewaySetup(manager, selectedHosts, setup.skipped(), stageName, selectedRegions);
         }
-    }
-
-    /** Names each host mass setup skipped, with the reason, after the rest of a message. */
-    private static void appendSkipped(StringBuilder message, List<MassSetupHosts.Skipped> skipped) {
-        if (skipped.isEmpty()) return;
-        message.append("\n\nSkipped, no gateway made:");
-        for (MassSetupHosts.Skipped host : skipped) message.append("\n- ").append(host.host()).append(": ").append(host.reason());
     }
 
     /**
@@ -2028,12 +2039,27 @@ public class AwsIpRotatorExtension implements BurpExtension {
         progressDialog.setLocationRelativeTo(mainPanel);
         progressDialog.setResizable(false);
 
-        SwingWorker<Map<String, Object>, String> worker = new SwingWorker<>() {
+        var end = new MassSetupEnd(selectedHosts, skippedHosts, config.mappings, new MassSetupEnd.Ui() {
+            @Override public void row(AwsIpRotatorManager.AwsIpRotatorGateway gateway) { addGatewayRow(gateway); }
+            @Override public void mapping(DomainConfig mapping) { mappingsTableModel.show(mapping); }
+            @Override public void saveMappings() { saveDomainMappings(); }
+            @Override public void summary(String title, String text, boolean warning) {
+                JOptionPane.showMessageDialog(mainPanel, text, title,
+                    warning ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE);
+            }
+            @Override public void output(String line) { logging.logToOutput(line); }
+            @Override public void error(String line) { logging.logToError(line); }
+        });
+
+        // Under each host's domain, the gateways the setup made and the regions that failed, each as "region: cause".
+        record SetupResult(Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>> successByHost,
+                           Map<String, List<String>> failuresByHost) {}
+
+        SwingWorker<SetupResult, String> worker = new SwingWorker<>() {
             private final AtomicInteger completedOps = new AtomicInteger(0);
 
             @Override
-            protected Map<String, Object> doInBackground() {
-                Map<String, Object> result = new HashMap<>();
+            protected SetupResult doInBackground() {
                 Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>> successByHost = Collections.synchronizedMap(new LinkedHashMap<>());
                 Map<String, List<String>> failuresByHost = Collections.synchronizedMap(new LinkedHashMap<>());
 
@@ -2086,9 +2112,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
                     executor.shutdown();
                 }
 
-                result.put("successByHost", successByHost);
-                result.put("failuresByHost", failuresByHost);
-                return result;
+                return new SetupResult(successByHost, failuresByHost);
             }
 
             @Override
@@ -2102,102 +2126,15 @@ public class AwsIpRotatorExtension implements BurpExtension {
             }
 
             @Override
-            @SuppressWarnings("unchecked")
             protected void done() {
                 progressDialog.dispose();
-
+                // The AWS Gateways table lists the extension's connection: gateways made through a replaced one join
+                // only their mappings. After an unload the setup changes and shows nothing.
+                JobConnection connection = session.jobConnection(manager);
+                if (!connection.mayReport()) return;
                 try {
-                    Map<String, Object> result = get();
-                    Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>> successByHost =
-                        (Map<String, List<AwsIpRotatorManager.AwsIpRotatorGateway>>) result.get("successByHost");
-                    Map<String, List<String>> failuresByHost =
-                        (Map<String, List<String>>) result.get("failuresByHost");
-
-                    int totalCreated = 0;
-                    int totalFailed = 0;
-                    int domainsWithGateways = 0;
-                    // Why each created gateway the mapping store refused was left out of its mapping
-                    List<String> notMapped = new ArrayList<>();
-
-                    // Process results: create/update domain configs and UI tables
-                    for (MassSetupHosts.Host host : selectedHosts) {
-                        List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways = successByHost.get(host.domain());
-                        if (gateways == null || gateways.isEmpty()) {
-                            totalFailed += failuresByHost.getOrDefault(host.domain(), Collections.emptyList()).size();
-                            continue;
-                        }
-
-                        domainsWithGateways++;
-                        totalCreated += gateways.size();
-                        totalFailed += failuresByHost.getOrDefault(host.domain(), Collections.emptyList()).size();
-
-                        // Get or create the host's mapping
-                        DomainConfig dc = config.mappings.ensure(host.domain());
-                        // Add each gateway to domain config
-                        for (AwsIpRotatorManager.AwsIpRotatorGateway gw : gateways) {
-                            String proxyUrl = GatewayConfig.mappingUrl(gw.proxyUrl);
-                            String region = extractRegionFromUrl(proxyUrl);
-                            try {
-                                config.mappings.addGateway(host.domain(), new GatewayConfig(proxyUrl, region), host.target());
-                            } catch (IllegalArgumentException e) {
-                                notMapped.add(host.domain() + ": " + e.getMessage());
-                                logging.logToError("Mass setup left a gateway out of mapping " + host.domain() + ": " + e.getMessage());
-                            }
-
-                            // Add to AWS Gateways table
-                            gatewaysTableModel.addRow(new Object[]{
-                                gw.apiId, gw.name, gw.targetUrl, gw.proxyUrl, gw.region,
-                                gw.createdDate.toString()
-                            });
-                        }
-
-                        // Update or add to Domain Mappings table
-                        mappingsTableModel.show(dc);
-                    }
-
-                    saveDomainMappings();
-
-                    // Build summary
-                    StringBuilder summary = new StringBuilder("Mass Setup Complete:\n\n");
-                    for (MassSetupHosts.Host host : selectedHosts) {
-                        List<AwsIpRotatorManager.AwsIpRotatorGateway> gateways = successByHost.get(host.domain());
-                        List<String> failures = failuresByHost.getOrDefault(host.domain(), Collections.emptyList());
-
-                        if (gateways != null && !gateways.isEmpty()) {
-                            StringBuilder regions = new StringBuilder();
-                            for (int i = 0; i < gateways.size(); i++) {
-                                if (i > 0) regions.append(", ");
-                                regions.append(gateways.get(i).region);
-                            }
-                            summary.append("+ ").append(host.domain()).append(": ")
-                                .append(gateways.size()).append(" gateway(s) (").append(regions).append(")\n");
-                        }
-                        for (String failure : failures) {
-                            summary.append("x ").append(host.domain()).append(": Failed in ").append(failure).append("\n");
-                        }
-                    }
-
-                    summary.append("\nTotal: ").append(totalCreated).append(" gateway(s) created across ")
-                        .append(domainsWithGateways).append(" domain(s)");
-                    if (totalFailed > 0) {
-                        summary.append(", ").append(totalFailed).append(" failed");
-                    }
-                    if (!notMapped.isEmpty()) {
-                        summary.append("\n\nCreated but not added to a domain mapping:");
-                        for (String reason : notMapped) summary.append("\n- ").append(reason);
-                    }
-                    appendSkipped(summary, skippedHosts);
-                    if (cancelled.get()) {
-                        summary.append("\n\n(Operation was cancelled)");
-                    }
-
-                    boolean clean = totalFailed == 0 && notMapped.isEmpty() && skippedHosts.isEmpty();
-                    String title = clean ? "Mass Setup Complete" : "Mass Setup Complete (with errors)";
-                    int messageType = clean ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE;
-                    JOptionPane.showMessageDialog(mainPanel, summary.toString(), title, messageType);
-
-                    logging.logToOutput("Mass gateway setup complete: " + totalCreated + " created, " + totalFailed + " failed");
-
+                    SetupResult result = get();
+                    end.finish(result.successByHost(), result.failuresByHost(), cancelled.get(), connection);
                 } catch (Exception ex) {
                     logging.logToError("Failed to process mass gateway setup results: " + ex.getMessage());
                     JOptionPane.showMessageDialog(mainPanel,
@@ -2237,21 +2174,32 @@ public class AwsIpRotatorExtension implements BurpExtension {
     /**
      * Update Gateway: points api at a new target in its own region and deploys its stages, off the event thread. On
      * success a gateway moved to another host leaves the mappings for other hosts; on failure the dialog names the
-     * step that failed, and the AWS Gateways table keeps the target the stages still serve.
+     * step that failed, and the AWS Gateways table keeps the target the stages still serve. Without an AWS connection it
+     * shows the Not Connected warning and stops before asking for a target.
      */
     private void updateGateway(GatewayCleanup.Resource api) {
-        var manager = awsManager;
-        if (manager == null) {
-            return;
-        }
+        // The update runs through the connection it starts with, even if Test Connection replaces it meanwhile.
+        var start = new GatewayUpdateStart(() -> {
+            var manager = awsManager;
+            return manager == null ? null : manager.gatewayUpdate();
+        }, new GatewayUpdateStart.Screen() {
+            @Override
+            public void notConnected() {
+                warnNotConnected();
+            }
 
-        String newTargetUrl = JOptionPane.showInputDialog(mainPanel,
-            "Enter new target URL:",
-            "Update Gateway",
-            JOptionPane.PLAIN_MESSAGE);
+            @Override
+            public String askTarget() {
+                return JOptionPane.showInputDialog(mainPanel,
+                    "Enter new target URL:",
+                    "Update Gateway",
+                    JOptionPane.PLAIN_MESSAGE);
+            }
+        }, logging::logToOutput);
+        GatewayUpdateStart.Ready ready = start.start(api);
 
-        if (newTargetUrl != null && !newTargetUrl.trim().isEmpty()) {
-            Target typed = acceptTargetUrl(newTargetUrl.trim());
+        if (ready != null) {
+            Target typed = acceptTargetUrl(ready.typedTarget());
             if (typed == null) return;
             // A gateway is pointed at the whole host, as one is created for it
             final Target target = typed.withoutPath();
@@ -2259,7 +2207,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             if (dropped != null) logging.logToOutput("Update Gateway " + api.id() + ": " + dropped);
 
             logging.logToOutput("Updating gateway " + api.id() + " in " + api.region() + " (background operation)...");
-            GatewayUpdate update = manager.gatewayUpdate();
+            GatewayUpdate update = ready.update();
 
             SwingWorker<GatewayUpdate.Result, Void> worker = new SwingWorker<>() {
                 @Override

@@ -1,28 +1,37 @@
 package burp;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.ConnectionType;
 import software.amazon.awssdk.services.apigateway.model.GetResourcesRequest;
 import software.amazon.awssdk.services.apigateway.model.GetStagesRequest;
 import software.amazon.awssdk.services.apigateway.model.IntegrationType;
+import software.amazon.awssdk.services.apigateway.model.NotFoundException;
 import software.amazon.awssdk.services.apigateway.model.Op;
 import software.amazon.awssdk.services.apigateway.model.PatchOperation;
 import software.amazon.awssdk.services.apigateway.model.Resource;
 import software.amazon.awssdk.services.apigateway.model.Stage;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
 /**
- * Update Gateway: points a rotator REST API at a new target, in the region the API lives in. The HTTP proxy
- * integrations of the root and /{proxy+} resources change first, then one new deployment goes to every stage, because a
- * stage serves the integrations of its deployment and not the ones the API holds now. When a step fails, the update puts
- * back what it changed: each stage it moved returns to its previous deployment and each integration to its previous URI,
- * so the target the AWS Gateways table reads from the integrations stays the one the stages serve. A deployment made
- * before the failure stays in the API, unused.
+ * Update Gateway: points a rotator REST API at a new target, in the region the API lives in. A root resource without
+ * an ANY method, as the rotator made one before it gave the root ANY, gets one first: an HTTP proxy to the new target's
+ * root, so every method on / reaches the target and not only the ones the root had. The HTTP proxy integrations of the
+ * root and /{proxy+} resources change next, then one new deployment goes to every stage, because a stage serves the
+ * methods and integrations of its deployment and not the ones the API holds now. When a step fails, the update puts back
+ * what it changed: each stage it moved returns to its previous deployment, each integration to its previous URI and an
+ * ANY method it added is removed, so the target the AWS Gateways table reads from the integrations stays the one the
+ * stages serve. A deployment made before the failure stays in the API, unused.
  */
 final class GatewayUpdate {
     private final Function<Region, ApiGatewayClient> restClient;
@@ -34,9 +43,48 @@ final class GatewayUpdate {
 
     /**
      * Whether every stage now serves the new target; the target the gateway had before, null when it could not be read
-     * or AWS held a URL the target parser refuses; and a sentence for the user that names the step that failed, if one did.
+     * or AWS held a URL the target parser refuses; whether the update added ANY on / and kept it; and a sentence for the
+     * user that says so and names the step that failed, if one did.
      */
-    record Result(boolean updated, Target previousTarget, String message) {}
+    record Result(boolean updated, Target previousTarget, boolean addedRootAny, String message) {}
+
+    /**
+     * The ANY method on / of a gateway the rotator creates for a target, read from the template it imports, so that the
+     * method Update Gateway adds to an older root is the one a created root has: the method request parameters it
+     * declares, each with whether it is required, and its integration's type, HTTP method, URI, passthrough behaviour
+     * and request parameter mappings, such as the one handing the target the X-Forwarded-For header a caller sets.
+     */
+    private record CreatedRoot(Map<String, Boolean> parameters, IntegrationType type, String httpMethod, String uri,
+                               String passthroughBehavior, Map<String, String> mappings) {
+        static CreatedRoot of(Target target) {
+            JsonObject method = JsonParser.parseString(AwsIpRotatorManager.getSwaggerTemplate(target)).getAsJsonObject()
+                    .getAsJsonObject("paths").getAsJsonObject("/").getAsJsonObject("x-amazon-apigateway-any-method");
+            Map<String, Boolean> parameters = new LinkedHashMap<>();
+            for (JsonElement element : method.getAsJsonArray("parameters")) {
+                JsonObject parameter = element.getAsJsonObject();
+                // Swagger's "in" names where the parameter is as API Gateway does, but for the query string.
+                String in = parameter.get("in").getAsString();
+                parameters.put("method.request." + ("query".equals(in) ? "querystring" : in) + "."
+                        + parameter.get("name").getAsString(), parameter.get("required").getAsBoolean());
+            }
+            JsonObject integration = method.getAsJsonObject("x-amazon-apigateway-integration");
+            Map<String, String> mappings = new LinkedHashMap<>();
+            for (var mapping : integration.getAsJsonObject("requestParameters").entrySet()) {
+                mappings.put(mapping.getKey(), mapping.getValue().getAsString());
+            }
+            // The template writes the type and the passthrough behaviour in lower case, the API takes them in upper case.
+            return new CreatedRoot(parameters, IntegrationType.fromValue(upperCase(integration, "type")),
+                    integration.get("httpMethod").getAsString(), integration.get("uri").getAsString(),
+                    upperCase(integration, "passthroughBehavior"), mappings);
+        }
+
+        private static String upperCase(JsonObject integration, String field) {
+            return integration.get(field).getAsString().toUpperCase(Locale.ROOT);
+        }
+    }
+
+    /** The HTTP method that stands for every method: the one /{proxy+} has, and the one the update gives the root. */
+    private static final String ANY = "ANY";
 
     /** One HTTP proxy integration to repoint: its resource and method, the URI it has, and the one it gets. */
     private record ProxyIntegration(String resourceId, String path, String method, String previousUri, String newUri) {
@@ -61,6 +109,11 @@ final class GatewayUpdate {
         private final String where;
         private final List<ProxyIntegration> changed = new ArrayList<>();
         private final List<Stage> deployed = new ArrayList<>();
+        /** The root resource's id, and whether it lacks an ANY method; read with the integrations. */
+        private String rootId;
+        private boolean rootLacksAny;
+        /** Whether the update has tried to add ANY on the root, so a failed step removes it. */
+        private boolean addingRootAny;
         /** The target as AWS holds it, for the messages; null until read. */
         private String previous;
         /** previous as the target parser reads it; null when the parser refuses it. */
@@ -78,21 +131,29 @@ final class GatewayUpdate {
             try {
                 previous = GatewayInventory.rotatorBackend(client, id);
                 if (previous == null) {
-                    return new Result(false, null, where + " has no rotator proxy integration on /{proxy+} to repoint. "
+                    return new Result(false, null, false, where + " has no rotator proxy integration on /{proxy+} to repoint. "
                             + "Nothing was changed.");
                 }
                 previousTarget = parsed(previous);
                 stages = client.getStages(GetStagesRequest.builder().restApiId(id).build()).item();
                 if (stages.isEmpty()) {
-                    return new Result(false, previousTarget, where + " has no stage to deploy, so no URL would serve "
+                    return new Result(false, previousTarget, false, where + " has no stage to deploy, so no URL would serve "
                             + target.url() + ". Nothing was changed.");
                 }
                 integrations = integrations(target);
             } catch (RuntimeException e) {
-                return new Result(false, null, "Update Gateway could not read " + where + ": " + e.getMessage()
+                return new Result(false, null, false, "Update Gateway could not read " + where + ": " + e.getMessage()
                         + ". Nothing was changed.");
             }
 
+            if (rootLacksAny) {
+                addingRootAny = true;
+                try {
+                    addRootAny(target);
+                } catch (RuntimeException e) {
+                    return failed("adding ANY on /", e);
+                }
+            }
             for (ProxyIntegration integration : integrations) {
                 changed.add(integration);
                 try {
@@ -117,9 +178,10 @@ final class GatewayUpdate {
                     return failed("deploying stage " + stage.stageName(), e);
                 }
             }
-            return new Result(true, previousTarget, "Updated " + where + " from " + previous + " to " + target.url()
-                    + ", and deployed " + (stages.size() == 1 ? "stage " : "stages ")
-                    + String.join(", ", stages.stream().map(Stage::stageName).toList()) + ".");
+            return new Result(true, previousTarget, addingRootAny, "Updated " + where + " from " + previous + " to "
+                    + target.url() + ", and deployed " + (stages.size() == 1 ? "stage " : "stages ")
+                    + String.join(", ", stages.stream().map(Stage::stageName).toList()) + "."
+                    + (addingRootAny ? " Added ANY on /, so every method on the root path now reaches the target." : ""));
         }
 
         // AWS can hold a URL the rotator never makes, such as one with a query; it names no host the mappings know.
@@ -140,14 +202,16 @@ final class GatewayUpdate {
                 var page = client.getResources(GetResourcesRequest.builder().restApiId(id).position(position).limit(500).build());
                 for (Resource resource : page.items()) {
                     if ("/".equals(resource.path())) {
+                        rootId = resource.id();
+                        rootLacksAny = !resource.resourceMethods().containsKey(ANY);
                         for (String method : resource.resourceMethods().keySet()) {
                             String uri = proxyUri(resource.id(), method);
                             if (uri == null) continue;
                             integrations.add(new ProxyIntegration(resource.id(), "/", method, uri, target.url() + "/"));
                         }
                     } else if ("/{proxy+}".equals(resource.path())) {
-                        String uri = proxyUri(resource.id(), "ANY");
-                        integrations.add(new ProxyIntegration(resource.id(), "/{proxy+}", "ANY", uri, target.url() + "/{proxy}"));
+                        String uri = proxyUri(resource.id(), ANY);
+                        integrations.add(new ProxyIntegration(resource.id(), "/{proxy+}", ANY, uri, target.url() + "/{proxy}"));
                     }
                 }
                 position = page.position() == null || page.position().isEmpty() ? null : page.position();
@@ -163,6 +227,16 @@ final class GatewayUpdate {
             return proxy ? integration.uri() : null;
         }
 
+        /** Gives the root the ANY method a gateway created for target has on its root: an HTTP proxy to target's root. */
+        private void addRootAny(Target target) {
+            CreatedRoot created = CreatedRoot.of(target);
+            client.putMethod(b -> b.restApiId(id).resourceId(rootId).httpMethod(ANY).authorizationType("NONE")
+                    .apiKeyRequired(false).requestParameters(created.parameters()));
+            client.putIntegration(b -> b.restApiId(id).resourceId(rootId).httpMethod(ANY).type(created.type())
+                    .integrationHttpMethod(created.httpMethod()).uri(created.uri()).connectionType(ConnectionType.INTERNET)
+                    .passthroughBehavior(created.passthroughBehavior()).requestParameters(created.mappings()));
+        }
+
         private void repoint(ProxyIntegration integration, String uri) {
             client.updateIntegration(b -> b.restApiId(id).resourceId(integration.resourceId()).httpMethod(integration.method())
                     .patchOperations(PatchOperation.builder().op(Op.REPLACE).path("/uri").value(uri).build()));
@@ -176,7 +250,8 @@ final class GatewayUpdate {
 
         /**
          * After step failed: returns each deployed stage to its previous deployment and each changed integration to its
-         * previous URI, the one that failed included in case AWS applied it, and says what happened.
+         * previous URI, the one that failed included in case AWS applied it, removes the ANY on / it added, if AWS holds
+         * one, and says what happened.
          */
         private Result failed(String step, RuntimeException cause) {
             String restoreStep = null;
@@ -204,12 +279,24 @@ final class GatewayUpdate {
                     }
                 }
             }
+            if (addingRootAny) {
+                try {
+                    client.deleteMethod(b -> b.restApiId(id).resourceId(rootId).httpMethod(ANY));
+                } catch (NotFoundException e) {
+                    // AWS never added it
+                } catch (RuntimeException e) {
+                    if (restoreStep == null) {
+                        restoreStep = "removing the ANY method it added on /";
+                        restoreError = e.getMessage();
+                    }
+                }
+            }
             String message = "Update Gateway failed while " + step + " of " + where + ": " + cause.getMessage() + ". ";
             message += restoreStep == null
                     ? "It was put back to " + previous + ", which its stages serve as before."
                     : "Putting it back to " + previous + " failed too, while " + restoreStep + ": " + restoreError
                             + ". Its stages may not serve the target the AWS Gateways table lists for it; run Update Gateway again.";
-            return new Result(false, previousTarget, message);
+            return new Result(false, previousTarget, false, message);
         }
     }
 }

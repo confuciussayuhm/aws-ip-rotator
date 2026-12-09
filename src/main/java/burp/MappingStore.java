@@ -1,8 +1,10 @@
 package burp;
 
 import burp.api.montoya.persistence.PersistedObject;
+import java.net.IDN;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -19,8 +21,14 @@ import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
- * The Domain Mappings: one per host, whatever case the host is written in. A mapping is named by its host in lower
- * case. Every path that adds, edits, removes or looks up a mapping goes through here.
+ * The Domain Mappings: one per host, whatever case the host is written in, and for a host in another script whether it
+ * is written in that script or in its xn-- form. A mapping is named by {@link #name}: its host in lower case, in its
+ * xn-- form. The one exception is a mapping a project saved under a host IDNA cannot convert, from before Add Domain
+ * refused such a host: it is kept under that host in lower case (see {@link #load}). Every path that adds, edits,
+ * removes or looks up a mapping goes through here. Mass gateway setup ({@link MassSetupHosts}) groups the hosts of its
+ * requests by their lower case itself, so that it skips a host in another script under the name Burp gave it, as the
+ * target parser refuses that host, rather than renaming it or failing on it here; each host it makes gateways for is
+ * ASCII, which this store names by its lower case too, and it adds their mappings through here.
  *
  * Edited on Swing's event thread while Burp's request threads look mappings up, so the store is concurrent.
  */
@@ -56,19 +64,73 @@ final class MappingStore {
         listeners.forEach(Runnable::run);
     }
 
-    /** The name a host's mapping is kept under. */
+    /**
+     * The name a host's mapping is kept under: the host in lower case. A host in another script, such as bücher.example,
+     * is first written in its xn-- form (IDNA ToASCII), xn--bcher-kva.example, the form a request carries it in. An
+     * ASCII host is only lower-cased.
+     *
+     * @throws IllegalArgumentException when IDNA cannot convert a host in another script, saying why
+     */
     static String name(String host) {
-        return host.toLowerCase(Locale.ROOT);
+        return (isAscii(host) ? host : toAscii(host)).toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isAscii(String host) {
+        return host.chars().allMatch(c -> c < 0x80);
+    }
+
+    private static String toAscii(String host) {
+        try {
+            return IDN.toASCII(host);
+        } catch (IllegalArgumentException e) {
+            // IDN wraps the ParseException that says why; its own message would start with that exception's class.
+            String reason = e.getCause() instanceof ParseException cause ? cause.getMessage() : e.getMessage();
+            throw new IllegalArgumentException("The host " + host + " cannot be converted to its xn-- form, the form "
+                    + "requests carry it in: " + reason + ".", e);
+        }
+    }
+
+    /**
+     * The name host's mapping is kept under: its {@link #name}, or for a host IDNA cannot convert, the host in lower case,
+     * the name {@link #load} keeps a mapping saved under such a host by. Never throws.
+     */
+    private static String keptName(String host) {
+        try {
+            return name(host);
+        } catch (IllegalArgumentException e) {
+            return host.toLowerCase(Locale.ROOT);
+        }
     }
 
     /** The host's mapping, or null when there is none. */
     DomainConfig find(String host) {
-        return host == null ? null : mappings.get(name(host));
+        return host == null ? null : mappings.get(keptName(host));
     }
 
     /** The host's mapping, made (enabled, with no gateway) when there is none. */
     DomainConfig ensure(String host) {
         return mappings.computeIfAbsent(name(host), newMapping);
+    }
+
+    /**
+     * What Add Domain did: the mapping it made and the line for the extension output, or both null when the host
+     * already had a mapping.
+     */
+    record Addition(DomainConfig mapping, String message) {}
+
+    /**
+     * Add Domain: makes the mapping of host, as the operator entered it, enabled with no gateway. A host in another
+     * script is kept under its xn-- form ({@link #name}), and the line names the form entered too. When the host already
+     * has a mapping, whatever case or form it was entered in, nothing changes.
+     *
+     * @throws IllegalArgumentException when IDNA cannot convert the host, saying why; nothing changes
+     */
+    Addition add(String host) {
+        String name = name(host);
+        DomainConfig made = newMapping.apply(name);
+        if (mappings.putIfAbsent(name, made) != null) return new Addition(null, null);
+        boolean converted = !name.equals(host.toLowerCase(Locale.ROOT));
+        return new Addition(made, "Added domain: " + name + (converted ? " (entered as " + host + ")" : ""));
     }
 
     /**
@@ -100,7 +162,12 @@ final class MappingStore {
             throw new IllegalArgumentException(gateway.label() + " was made for " + target.pathAndWhy() + ". Update Gateway to "
                     + origin + " and add it again.");
         }
-        boolean added = ensure(host).addGateway(gateway, ADMITTED);
+        return admit(ensure(host), gateway);
+    }
+
+    /** Puts a gateway the store did not refuse into mapping. False when the mapping already holds its URL. */
+    private boolean admit(DomainConfig mapping, GatewayConfig gateway) {
+        boolean added = mapping.addGateway(gateway, ADMITTED);
         if (added) changed();
         return added;
     }
@@ -165,7 +232,7 @@ final class MappingStore {
 
     /** Removes the host's mapping and returns it, or null when there was none. */
     DomainConfig remove(String host) {
-        DomainConfig removed = mappings.remove(name(host));
+        DomainConfig removed = mappings.remove(keptName(host));
         if (removed != null) changed();
         return removed;
     }
@@ -181,22 +248,36 @@ final class MappingStore {
     }
 
     /**
-     * Replaces the mappings with those the project holds. Mappings saved under hosts that differ only in case, as
-     * earlier versions could save them, load as one mapping under the lowercase host: it holds the gateways of each,
-     * once, it is enabled if any of them was, and it keeps the rotation strategy of the one saved first. Each such
-     * merge is logged. A saved gateway the store refuses (see {@link #addGateway(String, GatewayConfig, Target)}) is
-     * skipped and logged, and the rest of its mapping loads.
+     * Replaces the mappings with those the project holds. Mappings saved under hosts that differ only in case, or that
+     * name one host in its own script and in its xn-- form, as earlier versions could save them, load as one mapping
+     * under the host's {@link #name}: it holds the gateways of each, once, it is enabled if any of them was, and it
+     * keeps the rotation strategy of the one saved first. Each such merge is logged, and so is a lone mapping saved
+     * under a host in another script, which loads under its xn-- form. A saved gateway the store refuses (see
+     * {@link #addGateway(String, GatewayConfig, Target)}) is skipped and logged, and the rest of its mapping loads.
+     *
+     * A mapping saved under a host IDNA cannot convert, as Add Domain took one before it refused such a host, is kept
+     * under the host in lower case, with its gateways, so nothing saved is lost, and the next save writes it back. No
+     * request can match it, since requests carry a host in its xn-- form, so the log warns of it and says how to remove
+     * it.
      */
     void load(PersistedObject project, Consumer<String> log) {
         clear();
         Map<String, List<String>> savedAs = new LinkedHashMap<>();
+        Map<String, String> unmatchable = new LinkedHashMap<>();
         for (PersistedObject saved : children(project, "domain_")) {
             String host = saved.getString("domain");
             if (host == null) continue;
-            List<String> spellings = savedAs.computeIfAbsent(name(host), n -> new ArrayList<>());
+            String name;
+            try {
+                name = name(host);
+            } catch (IllegalArgumentException e) {
+                name = keptName(host);
+                unmatchable.putIfAbsent(name, e.getMessage());
+            }
+            List<String> spellings = savedAs.computeIfAbsent(name, n -> new ArrayList<>());
             boolean first = spellings.isEmpty();
             spellings.add(host);
-            DomainConfig mapping = ensure(host);
+            DomainConfig mapping = mappings.computeIfAbsent(name, newMapping);
             boolean enabled = savedEnabled(saved);
             mapping.setEnabled(first ? enabled : mapping.isEnabled() || enabled);
             String strategy = saved.getString("strategy");
@@ -213,16 +294,27 @@ final class MappingStore {
                 Integer weight = gateway.getInteger("weight");
                 if (url == null || region == null) continue;
                 try {
-                    addGateway(host, new GatewayConfig(url, region, weight != null ? weight : 100));
+                    GatewayConfig loaded = new GatewayConfig(url, region, weight != null ? weight : 100);
+                    refuseUnusableUrl(loaded.getGatewayUrl());
+                    admit(mapping, loaded);
                 } catch (IllegalArgumentException e) {
                     log.accept("Skipped a gateway of the domain mapping " + mapping.getDomain() + ": " + e.getMessage());
                 }
             }
         }
         savedAs.forEach((name, spellings) -> {
+            String why = unmatchable.get(name);
+            boolean converted = why == null && !spellings.stream().allMatch(MappingStore::isAscii);
             if (spellings.size() > 1) {
                 log.accept("Merged the domain mappings " + String.join(", ", spellings) + " into " + name
-                        + ": a host has one mapping whatever its case");
+                        + (converted ? ": a host has one mapping, under the xn-- form requests carry it in"
+                                : ": a host has one mapping whatever its case"));
+            } else if (converted) {
+                log.accept("Converted the domain mapping " + spellings.get(0) + " to " + name + ", the form requests carry it in");
+            }
+            if (why != null) {
+                log.accept("Kept the domain mapping " + name + ", but no request can match it: " + why
+                        + " Remove Domain in Domain Mappings removes it.");
             }
         });
     }
@@ -260,19 +352,20 @@ final class MappingStore {
     }
 
     /**
-     * Sets the enabled flag on every domain_ record of the mapping's host, in whatever case each was saved: a project
-     * saved by an earlier version can hold several, and the next load merges them (see {@link #load}).
+     * Sets the enabled flag on every domain_ record of the mapping's host, in whatever case or form (its own script or
+     * xn--) each was saved: a project saved by an earlier version can hold several, and the next load merges them (see
+     * {@link #load}).
      *
      * @throws IllegalStateException when the project holds no record of the mapping; nothing is written
      */
     static void saveEnabled(PersistedObject project, DomainConfig mapping, boolean enabled) {
-        String name = name(mapping.getDomain());
+        String name = keptName(mapping.getDomain());
         boolean written = false;
         for (String key : project.childObjectKeys()) {
             if (!key.startsWith("domain_")) continue;
             var saved = project.getChildObject(key);
             String host = saved.getString("domain");
-            if (host != null && name.equals(name(host))) {
+            if (host != null && name.equals(keptName(host))) {
                 saved.setBoolean("enabled", enabled);
                 project.setChildObject(key, saved);
                 written = true;

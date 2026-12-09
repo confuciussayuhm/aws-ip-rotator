@@ -4,6 +4,7 @@ import burp.api.montoya.http.HttpService;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -27,7 +28,9 @@ record MassSetupHosts(List<Host> hosts, List<Skipped> skipped) {
         Map<String, HttpService> byHost = new LinkedHashMap<>();
         for (HttpService service : services) {
             if (service == null || service.host() == null || service.host().isEmpty()) continue;
-            String domain = MappingStore.name(service.host());
+            // In lower case, as Burp writes it: the target parser below takes only an ASCII host, whose mapping is named
+            // by that, and refuses one in another script, which then is skipped under the name Burp gave it.
+            String domain = service.host().toLowerCase(Locale.ROOT);
             if (!byHost.containsKey(domain) || service.secure()) byHost.put(domain, service);
         }
         List<Host> hosts = new ArrayList<>();
@@ -42,6 +45,13 @@ record MassSetupHosts(List<Host> hosts, List<Skipped> skipped) {
             }
         }
         return new MassSetupHosts(hosts, skipped);
+    }
+
+    /** Names each host mass setup skipped, with the reason, after the rest of a message. */
+    static void appendSkipped(StringBuilder message, List<Skipped> skipped) {
+        if (skipped.isEmpty()) return;
+        message.append("\n\nSkipped, no gateway made:");
+        for (Skipped host : skipped) message.append("\n- ").append(host.host()).append(": ").append(host.reason());
     }
 
     /**
