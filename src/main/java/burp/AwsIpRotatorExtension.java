@@ -1167,10 +1167,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
         // The refresh reads AWS through this connection to the end, even if Test Connection replaces it meanwhile.
         var manager = awsManager;
         if (manager == null) {
-            JOptionPane.showMessageDialog(mainPanel,
-                "Please configure AWS credentials first in the 'AWS Configuration' tab",
-                "Not Connected",
-                JOptionPane.WARNING_MESSAGE);
+            warnNotConnected();
             return;
         }
 
@@ -1220,6 +1217,17 @@ public class AwsIpRotatorExtension implements BurpExtension {
         worker.execute();
     }
 
+    /**
+     * The Not Connected warning that Refresh List, Create Gateway and Update Gateway show when the extension has no AWS
+     * connection, which sends the user to the AWS Configuration tab.
+     */
+    private void warnNotConnected() {
+        JOptionPane.showMessageDialog(mainPanel,
+            "Please configure AWS credentials first in the 'AWS Configuration' tab",
+            "Not Connected",
+            JOptionPane.WARNING_MESSAGE);
+    }
+
     /** Enable/disable the gateway list action buttons (used during async refresh/delete). */
     private void setGatewayButtonsEnabled(boolean enabled) {
         if (refreshButton != null) refreshButton.setEnabled(enabled);
@@ -1242,10 +1250,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
      */
     private void createGateway() {
         if (awsManager == null) {
-            JOptionPane.showMessageDialog(mainPanel,
-                "Please configure AWS credentials first in the 'AWS Configuration' tab",
-                "Not Connected",
-                JOptionPane.WARNING_MESSAGE);
+            warnNotConnected();
             return;
         }
 
@@ -2237,21 +2242,32 @@ public class AwsIpRotatorExtension implements BurpExtension {
     /**
      * Update Gateway: points api at a new target in its own region and deploys its stages, off the event thread. On
      * success a gateway moved to another host leaves the mappings for other hosts; on failure the dialog names the
-     * step that failed, and the AWS Gateways table keeps the target the stages still serve.
+     * step that failed, and the AWS Gateways table keeps the target the stages still serve. Without an AWS connection it
+     * shows the Not Connected warning and stops before asking for a target.
      */
     private void updateGateway(GatewayCleanup.Resource api) {
-        var manager = awsManager;
-        if (manager == null) {
-            return;
-        }
+        // The update runs through the connection it starts with, even if Test Connection replaces it meanwhile.
+        var start = new GatewayUpdateStart(() -> {
+            var manager = awsManager;
+            return manager == null ? null : manager.gatewayUpdate();
+        }, new GatewayUpdateStart.Screen() {
+            @Override
+            public void notConnected() {
+                warnNotConnected();
+            }
 
-        String newTargetUrl = JOptionPane.showInputDialog(mainPanel,
-            "Enter new target URL:",
-            "Update Gateway",
-            JOptionPane.PLAIN_MESSAGE);
+            @Override
+            public String askTarget() {
+                return JOptionPane.showInputDialog(mainPanel,
+                    "Enter new target URL:",
+                    "Update Gateway",
+                    JOptionPane.PLAIN_MESSAGE);
+            }
+        }, logging::logToOutput);
+        GatewayUpdateStart.Ready ready = start.start(api);
 
-        if (newTargetUrl != null && !newTargetUrl.trim().isEmpty()) {
-            Target typed = acceptTargetUrl(newTargetUrl.trim());
+        if (ready != null) {
+            Target typed = acceptTargetUrl(ready.typedTarget());
             if (typed == null) return;
             // A gateway is pointed at the whole host, as one is created for it
             final Target target = typed.withoutPath();
@@ -2259,7 +2275,7 @@ public class AwsIpRotatorExtension implements BurpExtension {
             if (dropped != null) logging.logToOutput("Update Gateway " + api.id() + ": " + dropped);
 
             logging.logToOutput("Updating gateway " + api.id() + " in " + api.region() + " (background operation)...");
-            GatewayUpdate update = manager.gatewayUpdate();
+            GatewayUpdate update = ready.update();
 
             SwingWorker<GatewayUpdate.Result, Void> worker = new SwingWorker<>() {
                 @Override
